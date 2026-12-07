@@ -1,5 +1,8 @@
 // Mirrors crates/lx-core/src/models.rs (LX Music v2 shapes).
 export type Source = 'kw' | 'kg' | 'tx' | 'wy' | 'mg'
+/** Where a song comes from: a platform, or a file in the local music folders
+ *  (then `meta.songId` is its absolute path). */
+export type SongSource = Source | 'local'
 export type Quality = '128k' | '320k' | 'flac' | 'flac24bit'
 
 export interface QualityInfo { type: Quality; size: string | null; hash?: string }
@@ -26,7 +29,7 @@ export interface MusicInfo {
   id: string
   name: string
   singer: string
-  source: Source
+  source: SongSource
   interval: string | null
   meta: MusicMeta
   /** Other platforms' copies of the same song, used if this one will not play. */
@@ -70,10 +73,61 @@ export interface UserApiStatus {
 
 export interface UserList { id: string; name: string; createdAt: number; list: MusicInfo[] }
 
-export const SOURCE_NAMES: Record<Source, string> = {
-  kw: '酷我', kg: '酷狗', tx: 'QQ音乐', wy: '网易云', mg: '咪咕',
+export const SOURCE_NAMES: Record<SongSource, string> = {
+  kw: '酷我', kg: '酷狗', tx: 'QQ音乐', wy: '网易云', mg: '咪咕', local: '本地',
 }
 export const SOURCES: Source[] = ['kw', 'kg', 'tx', 'wy', 'mg']
 export const QUALITY_NAMES: Record<Quality, string> = {
   '128k': '标准 128k', '320k': '高品质 320k', flac: '无损 FLAC', flac24bit: 'Hi-Res 24bit',
+}
+
+// ---- Bilibili downloads (bili-dl) ----
+export interface BiliSearchItem {
+  bvid: string
+  title: string
+  author: string
+  pic: string
+  /** Seconds. */
+  duration: number
+  play: number
+}
+export interface BiliSearchPage {
+  items: BiliSearchItem[]
+  page: number
+  pages: number
+  total: number
+}
+export interface BiliPage {
+  cid: number
+  page: number
+  part: string
+  duration: number
+}
+export interface BiliVideo {
+  bvid: string
+  aid: number
+  title: string
+  owner: string
+  pic: string
+  duration: number
+  pages: BiliPage[]
+}
+export type BiliFind =
+  | { kind: 'video'; video: BiliVideo; page: number | null }
+  | { kind: 'search'; keyword: string; result: BiliSearchPage }
+export interface BiliTask {
+  id: string
+  bvid: string
+  page: number
+  title: string
+  owner: string
+  pic: string
+  state: 'queued' | 'running' | 'done' | 'error'
+  done: number
+  total: number | null
+  path: string | null
+  quality: string | null
+  existed: boolean
+  error: string | null
+  tagError: string | null
 }

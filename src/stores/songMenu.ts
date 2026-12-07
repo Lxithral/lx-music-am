@@ -2,7 +2,7 @@ import type { Router } from 'vue-router'
 import type { MusicInfo } from '../lib/types'
 import { addToList, createPlaylist, isLiked, library, removeFromList, toggleLike } from './library'
 import { addToQueue, playNext, playSong } from './player'
-import { openMenu, toast, type MenuItem } from './ui'
+import { openMenu, toast, ui, type MenuItem } from './ui'
 
 /** Right-click / "…" menu for one or more songs. */
 export function songMenu(
@@ -48,6 +48,10 @@ export function songMenu(
     items.push({ divider: true, label: '' })
     items.push({ label: `搜索「${one.singer.split('、')[0]}」`, action: () => opts.router!.push({ path: '/search', query: { q: one.singer.split('、')[0] } }) })
     if (one.meta.albumName) items.push({ label: `搜索专辑「${one.meta.albumName}」`, action: () => opts.router!.push({ path: '/search', query: { q: one.meta.albumName } }) })
+  }
+  if (one?.source === 'local') {
+    items.push({ divider: true, label: '' })
+    items.push({ label: '编辑信息…', action: () => (ui.editSong = one) })
   }
   if (one) {
     items.push({

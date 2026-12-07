@@ -1,5 +1,5 @@
 import { computed, reactive, watch } from 'vue'
-import { api, img, isTauri, playSrc } from '../lib/api'
+import { api, img, isTauri, localPlaySrc, playSrc } from '../lib/api'
 import { byPlayable, notePlayable, pickAlts, searchAll } from '../lib/aggregate'
 import { buildLyric, type LyricLine } from '../lib/lyric'
 import { debounce, parseInterval } from '../lib/format'
@@ -129,6 +129,7 @@ audio.addEventListener('error', () => {
     void load(player.index, true)
     return
   }
+  if (song.source === 'local') return fail(`「${song.name}」${code === 4 ? '格式不支持' : '无法播放'}`)
   // A long pause can outlive a signed URL: refetch once at the same position.
   // `refetchedFor` stops a loop when the fresh link fails as well.
   if (player.time > 1 && loadedUrlFor === song.id && refetchedFor !== song.id) {
@@ -179,7 +180,7 @@ async function loadCover(song: MusicInfo, seq: number) {
   let url = song.meta.picUrl || ''
   try {
     if (!url) url = (await api.pic(song)) || ''
-    if (url) url = await api.resizePic(song.source, url, 800)
+    if (url && song.source !== 'local') url = await api.resizePic(song.source, url, 800)
   } catch {
     /* keep whatever we have */
   }
@@ -225,28 +226,38 @@ async function load(index: number, autoplay = true) {
   player.loading = true
   audio.pause()
   try {
-    const pick = altOf(song).pick ?? song
-    const hit = skipCacheFor === song.id ? null : await api.audioCached(pick.id, settings.quality).catch(() => null)
-    if (seq !== loadSeq) return
-    let src = hit ? await playSrc(hit) : null
-    if (hit && src) {
-      cacheKeyFor = hit.key
-      player.quality = hit.quality
-      player.via = hit.via ?? ''
-      player.fallback = false
-    } else {
+    let src: string | null
+    if (song.source === 'local') {
       cacheKeyFor = ''
-      // Streams straight from the source; the backend caches a copy meanwhile.
-      const got = await api.musicUrl(pick, settings.quality).catch(e => {
-        notePlayable(pick.source, false)
-        throw e
-      })
-      notePlayable(pick.source, true)
+      player.quality = null
+      player.via = ''
+      player.fallback = false
+      src = await localPlaySrc(await api.localSrc(song.meta.songId))
       if (seq !== loadSeq) return
-      player.quality = got.quality
-      player.via = got.via ?? ''
-      player.fallback = Boolean(got.fallback)
-      src = got.url
+    } else {
+      const pick = altOf(song).pick ?? song
+      const hit = skipCacheFor === song.id ? null : await api.audioCached(pick.id, settings.quality).catch(() => null)
+      if (seq !== loadSeq) return
+      src = hit ? await playSrc(hit) : null
+      if (hit && src) {
+        cacheKeyFor = hit.key
+        player.quality = hit.quality
+        player.via = hit.via ?? ''
+        player.fallback = false
+      } else {
+        cacheKeyFor = ''
+        // Streams straight from the source; the backend caches a copy meanwhile.
+        const got = await api.musicUrl(pick, settings.quality).catch(e => {
+          notePlayable(pick.source, false)
+          throw e
+        })
+        notePlayable(pick.source, true)
+        if (seq !== loadSeq) return
+        player.quality = got.quality
+        player.via = got.via ?? ''
+        player.fallback = Boolean(got.fallback)
+        src = got.url
+      }
     }
     loadedUrlFor = song.id
     audio.src = src
@@ -271,6 +282,7 @@ async function load(index: number, autoplay = true) {
     // Chinese and auto-skips; failing here too showed WebKit's English "The
     // operation is not supported." and skipped two songs at once.
     if (name === 'NotSupportedError') return
+    if (song.source === 'local') return fail(`「${song.name}」${msg}`)
     const ok = await switchCopy(song)
     if (seq !== loadSeq) return
     if (!ok) return fail(msg)
@@ -289,6 +301,33 @@ export function bindTray() {
       else if (e.payload === 'prev') prev()
     })
   })
+}
+
+/** Copies a song's edited info onto another copy of it. */
+export function applyInfo(s: MusicInfo, u: MusicInfo) {
+  s.name = u.name
+  s.singer = u.singer
+  s.interval = u.interval ?? s.interval
+  s.meta = { ...s.meta, albumName: u.meta.albumName }
+}
+
+/**
+ * After a local file's tags were edited: updates the queue's copies, and
+ * reloads the open song, whose bytes the edit moved.
+ */
+export function patchSong(updated: MusicInfo) {
+  for (const s of player.queue) if (s.id === updated.id) applyInfo(s, updated)
+  const cur = current.value
+  if (cur?.id !== updated.id) return
+  updateMediaSession(cur)
+  if (loadedUrlFor !== cur.id) return
+  if (player.playing) {
+    setPendingSeek(cur.id, audio.currentTime)
+    void load(player.index, true)
+  } else {
+    // The next play reloads it from the current position.
+    loadedUrlFor = ''
+  }
 }
 
 export function playList(list: MusicInfo[], start = 0) {

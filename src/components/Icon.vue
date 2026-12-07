@@ -25,6 +25,8 @@ const P: Record<string, string> = {
   playlist: '<path d="M4 6.5h11M4 11h11M4 15.5h6"/><path d="M18.5 9v7.6"/><circle cx="16.4" cy="17" r="2.1"/><path d="M18.5 9c1 .2 1.8.8 2.3 1.6"/>',
   gear: '<circle cx="12" cy="12" r="7" stroke-width="3" stroke-dasharray="2.6 2.9"/><circle cx="12" cy="12" r="5.4"/><circle cx="12" cy="12" r="2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  download: '<path d="M12 4.5v10.8"/><path d="m7.6 11 4.4 4.4 4.4-4.4"/><path d="M5 19.5h14"/>',
+  folder: '<path d="M3.6 7.2a1.6 1.6 0 0 1 1.6-1.6h4.2l2 2.2h7.4a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H5.2a1.6 1.6 0 0 1-1.6-1.6z"/>',
   minus: '<path d="M5 12h14"/>',
   check: '<path d="m5 12.5 4.2 4.2L19 7"/>',
   x: '<path d="m6.5 6.5 11 11m0-11-11 11"/>',

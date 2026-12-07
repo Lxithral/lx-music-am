@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type {
-  BoardItem, BoardListResult, LyricInfo, MusicInfo, Quality, SearchResult, Source, SongListDetail,
+  BiliFind, BiliSearchPage, BiliTask, BiliVideo, BoardItem, BoardListResult, LyricInfo, MusicInfo, Quality, SearchResult, SongSource, Source, SongListDetail,
   SongListPage, SongListSort, TagsResult, UserApiInfo, UserApiStatus,
 } from './types'
 
@@ -88,13 +88,30 @@ export async function playSrc(hit: { key: string }): Promise<string | null> {
   return null
 }
 
+/** Loopback URL for a local file's play token (from `api.localSrc`). */
+export async function localPlaySrc(token: string): Promise<string> {
+  const q = '?k=' + encodeURIComponent(token)
+  const base = await audioHttpBase()
+  if (base) return `${base.replace(/\/$/, '')}/local${q}`
+  if (isTauri && platform !== 'mac') return (httpSchemes ? 'http://lxaudio.localhost/local' : 'lxaudio://localhost/local') + q
+  throw new Error('本地播放服务没有启动')
+}
+
+/** A folder chosen in the system dialog (a typed path in the browser preview). */
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauri) return window.prompt('文件夹路径') || null
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const r = await open({ directory: true, multiple: false, title: '选择音乐文件夹' })
+  return typeof r === 'string' ? r : null
+}
+
 export const api = {
   search: (source: Source, keyword: string, page = 1, limit = 30) => call<SearchResult>('search', { source, keyword, page, limit }),
   tipSearch: (source: Source, keyword: string) => call<string[]>('tipSearch', { source, keyword }),
   hotSearch: (source: Source) => call<string[]>('hotSearch', { source }),
   lyric: (info: MusicInfo) => call<LyricInfo>('lyric', { info }),
   pic: (info: MusicInfo) => call<string | null>('pic', { info }),
-  resizePic: (source: Source, url: string, px = 600) => call<string>('resizePic', { source, url, px }),
+  resizePic: (source: SongSource, url: string, px = 600) => call<string>('resizePic', { source, url, px }),
   leaderboards: (source: Source) => call<BoardItem[]>('leaderboards', { source }),
   leaderboardList: (source: Source, bangid: string, page = 1) => call<BoardListResult>('leaderboardList', { source, bangid, page }),
   songlistSorts: (source: Source) => call<SongListSort[]>('songlistSorts', { source }),
@@ -111,6 +128,22 @@ export const api = {
   audioCacheInfo: () => call<{ bytes: number; count: number; label: string }>('audioCacheInfo'),
   audioCacheClear: () => call<boolean>('audioCacheClear'),
   audioLocalBase: () => call<string | null>('audioLocalBase'),
+  localDirs: () => call<string[]>('localDirs'),
+  localAddDir: (dir: string) => call<string[]>('localAddDir', { dir }),
+  localRemoveDir: (dir: string) => call<string[]>('localRemoveDir', { dir }),
+  localScan: () => call<MusicInfo[]>('localScan'),
+  localSrc: (path: string) => call<string>('localSrc', { path }),
+  localSong: (path: string) => call<MusicInfo>('localSong', { path }),
+  localEditTags: (path: string, name: string, singer: string, album: string) =>
+    call<MusicInfo>('localEditTags', { path, name, singer, album }),
+  biliFind: (text: string) => call<BiliFind>('biliFind', { text }),
+  biliSearch: (keyword: string, page = 1) => call<BiliSearchPage>('biliSearch', { keyword, page }),
+  biliVideo: (bvid: string) => call<BiliVideo>('biliVideo', { bvid }),
+  biliDownload: (bvid: string, pages: number[] = []) => call<BiliTask[]>('biliDownload', { bvid, pages }),
+  biliTasks: () => call<BiliTask[]>('biliTasks'),
+  biliClearTasks: () => call<BiliTask[]>('biliClearTasks'),
+  biliDir: () => call<string>('biliDir'),
+  biliSetDir: (dir: string) => call<string>('biliSetDir', { dir }),
   userApiList: () => call<UserApiInfo[]>('userApiList'),
   userApiStatus: () => call<UserApiStatus>('userApiStatus'),
   userApiImport: (script: string) => call<UserApiInfo>('userApiImport', { script }),

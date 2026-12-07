@@ -3,6 +3,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, cached } from '../lib/api'
+import { fetchWholeList } from '../lib/importList'
 import type { MusicInfo, Source } from '../lib/types'
 import { SOURCE_NAMES } from '../lib/types'
 import { createPlaylist, deletePlaylist, findList, library, renamePlaylist } from '../stores/library'
@@ -107,9 +108,18 @@ async function load(reset: boolean) {
 }
 watch(() => [props.kind, props.source, props.bangid, props.id], () => load(true), { immediate: true })
 
-function saveToLibrary() {
-  const l = createPlaylist(online.value.name || '收藏的歌单', online.value.list)
-  toast(`已收藏为播放列表「${l.name}」`)
+async function saveToLibrary() {
+  let list = online.value.list
+  // Only the pages scrolled to are loaded; a saved playlist should have every song.
+  if (props.kind === 'playlist' && props.source && props.id && list.length < total.value) {
+    try {
+      list = (await fetchWholeList(props.source, props.id)).songs
+    } catch {
+      /* keep what is loaded */
+    }
+  }
+  const l = createPlaylist(online.value.name || '收藏的歌单', list)
+  toast(`已收藏为播放列表「${l.name}」，共 ${l.list.length} 首`)
 }
 async function startRename() {
   if (props.kind !== 'list') return

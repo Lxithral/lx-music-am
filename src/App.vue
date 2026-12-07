@@ -9,6 +9,8 @@ import QueuePanel from './components/QueuePanel.vue'
 import ContextMenu from './components/ContextMenu.vue'
 import Toasts from './components/Toasts.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
+import ImportPlaylist from './components/ImportPlaylist.vue'
+import EditInfo from './components/EditInfo.vue'
 import Icon from './components/Icon.vue'
 import { next, prev, seek, player, toggle } from './stores/player'
 import { settings } from './stores/settings'
@@ -86,6 +88,8 @@ onMounted(() => {
     <ContextMenu />
     <Toasts />
     <ConfirmDialog />
+    <ImportPlaylist />
+    <EditInfo />
   </div>
 </template>
 

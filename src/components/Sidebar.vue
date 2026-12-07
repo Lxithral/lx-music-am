@@ -5,6 +5,7 @@ import { nativeLights, platform } from '../lib/api'
 import { tipSearchAll } from '../lib/aggregate'
 import { debounce } from '../lib/format'
 import { createPlaylist, library } from '../stores/library'
+import { ui } from '../stores/ui'
 import { settings, pushHistory } from '../stores/settings'
 import { userApiLabel, userApiState } from '../stores/userapi'
 import Icon from './Icon.vue'
@@ -123,15 +124,21 @@ defineExpose({ focus: () => input.value?.focus() })
       <div class="group">资料库</div>
       <RouterLink to="/library/recent" class="item" active-class="on"><Icon name="clock" />最近播放</RouterLink>
       <RouterLink to="/library/liked" class="item" active-class="on"><Icon name="heart" />我喜欢的音乐</RouterLink>
+      <RouterLink to="/library/local" class="item" active-class="on"><Icon name="folder" />本地音乐</RouterLink>
+      <RouterLink to="/library/bili" class="item" active-class="on"><Icon name="download" />B站下载</RouterLink>
 
       <div class="group">
         播放列表
-        <button class="add" title="新建播放列表" @click="newList"><Icon name="plus" :size="13" :stroke="2" /></button>
+        <span class="adds">
+          <button class="add" title="导入歌单（链接）" @click="ui.importList = true"><Icon name="link" :size="13" :stroke="2" /></button>
+          <button class="add" title="新建播放列表" @click="newList"><Icon name="plus" :size="13" :stroke="2" /></button>
+        </span>
       </div>
       <RouterLink v-for="l in library.playlists" :key="l.id" :to="`/library/list/${l.id}`" class="item" active-class="on">
         <Icon name="playlist" /><span class="ellipsis">{{ l.name }}</span>
       </RouterLink>
       <button v-if="!library.playlists.length" class="item ghost" @click="newList"><Icon name="plus" />新建播放列表</button>
+      <button v-if="library.playlists.length < 3" class="item ghost" @click="ui.importList = true"><Icon name="link" />导入歌单</button>
     </nav>
 
     <div class="bottom">
@@ -290,6 +297,10 @@ defineExpose({ focus: () => input.value?.focus() })
   font-size: 11px;
   font-weight: 600;
   color: var(--text-3);
+}
+.adds {
+  display: flex;
+  gap: 2px;
 }
 .add {
   width: 20px;

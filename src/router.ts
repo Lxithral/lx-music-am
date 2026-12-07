@@ -11,6 +11,8 @@ export const router = createRouter({
     { path: '/playlist/:source/:id', component: () => import('./views/Detail.vue'), props: r => ({ kind: 'playlist', ...r.params }) },
     { path: '/library/liked', component: () => import('./views/Detail.vue'), props: { kind: 'liked' } },
     { path: '/library/recent', component: () => import('./views/Detail.vue'), props: { kind: 'recent' } },
+    { path: '/library/local', component: () => import('./views/Local.vue') },
+    { path: '/library/bili', component: () => import('./views/Bili.vue') },
     { path: '/library/list/:id', component: () => import('./views/Detail.vue'), props: r => ({ kind: 'list', ...r.params }) },
     { path: '/settings', component: () => import('./views/Settings.vue') },
     { path: '/:p(.*)*', redirect: '/' },

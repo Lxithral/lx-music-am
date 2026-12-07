@@ -1,5 +1,5 @@
 import { api } from './api'
-import type { MusicInfo, SearchResult, Source } from './types'
+import type { MusicInfo, SearchResult, SongSource, Source } from './types'
 import { SOURCES } from './types'
 import { parseInterval } from './format'
 import { userApiState } from '../stores/userapi'
@@ -17,7 +17,8 @@ const health: Partial<Record<Source, { ok: number; fail: number }>> = (() => {
 })()
 
 /** Records whether a playable link could be had for a song on `source`. */
-export function notePlayable(source: Source, ok: boolean) {
+export function notePlayable(source: SongSource, ok: boolean) {
+  if (source === 'local') return
   const h = (health[source] ??= { ok: 0, fail: 0 })
   // Halve old counts as they grow, so a platform that recovers moves back up.
   if (h.ok + h.fail >= 20) {
@@ -74,7 +75,7 @@ export function sameRecording(a: MusicInfo, b: MusicInfo): boolean {
  *  at most one per platform, the platforms most likely to play first. */
 export function pickAlts(song: MusicInfo, candidates: MusicInfo[], prefer = playableSources()): MusicInfo[] {
   const seen = new Set<string>([song.id])
-  const platforms = new Set<Source>()
+  const platforms = new Set<SongSource>()
   const out: MusicInfo[] = []
   for (const c of byPlayable(candidates, prefer)) {
     if (seen.has(c.id) || platforms.has(c.source) || !sameRecording(song, c)) continue
@@ -89,7 +90,8 @@ export function songKey(s: MusicInfo): string {
   return `${norm(s.name)}\t${norm(s.singer)}`
 }
 
-function sourceRank(s: Source, prefer: Source[]): number {
+function sourceRank(s: SongSource, prefer: Source[]): number {
+  if (s === 'local') return -1
   const i = prefer.indexOf(s)
   return i < 0 ? 100 + SOURCES.indexOf(s) : i
 }

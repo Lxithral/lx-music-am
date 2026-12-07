@@ -11,6 +11,9 @@ export const ui = reactive({
   menu: null as null | { x: number; y: number; items: MenuItem[] },
   newPlaylist: null as null | { songs: MusicInfo[] },
   confirm: null as null | ConfirmRequest,
+  importList: false,
+  /** The local song whose info dialog is open. */
+  editSong: null as MusicInfo | null,
 })
 
 export interface ConfirmRequest { message: string; okLabel: string; danger: boolean; resolve: (ok: boolean) => void }

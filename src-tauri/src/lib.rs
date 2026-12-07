@@ -74,37 +74,35 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         // lximg://localhost/?u=<cover url>[&s=<source>&px=<size>]  — covers through the Rust cache, with CORS so
         // the UI can sample colours from them.
         .register_asynchronous_uri_scheme_protocol("lxaudio", |ctx, request, responder| {
             let svc = ctx.app_handle().state::<Arc<Service>>().inner().clone();
-            let q = request.uri().query().unwrap_or_default().to_string();
-            let key = query_param(&q, "k").unwrap_or_default();
+            // lxaudio://localhost/?k=<cache key> or lxaudio://localhost/local?k=<token>; used
+            // on Windows/Linux only if the loopback server could not start.
+            let route = match request.uri().path() {
+                "/local" => "/local",
+                _ => "/audio",
+            };
+            let url = format!("{route}?{}", request.uri().query().unwrap_or_default());
             let range = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
             let head = request.method() == tauri::http::Method::HEAD;
             tauri::async_runtime::spawn(async move {
-                let resp = match svc.audio_http(&key, range.as_deref(), head).await {
-                    Ok(body) => {
+                let resp = match svc.loopback(&url, range.as_deref(), head).await {
+                    Some(Ok(body)) => {
                         let cl = if head { body.end.saturating_sub(body.start).saturating_add(1) } else { body.bytes.len() as u64 };
                         let mut b = Response::builder()
                             .status(StatusCode::from_u16(body.status).unwrap_or(StatusCode::OK))
                             .header(header::CONTENT_TYPE, body.mime.as_str())
                             .header(header::ACCEPT_RANGES, "bytes")
-                            .header(header::CONTENT_LENGTH, cl)
-                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                            .header(header::CACHE_CONTROL, "private, max-age=31536000");
+                            .header(header::CONTENT_LENGTH, cl);
                         if body.status == 206 {
-                            b = b.header(
-                                header::CONTENT_RANGE,
-                                format!("bytes {}-{}/{}", body.start, body.end, body.total),
-                            );
+                            b = b.header(header::CONTENT_RANGE, format!("bytes {}-{}/{}", body.start, body.end, body.total));
                         }
                         b.body(body.bytes)
                     }
-                    Err(_) => Response::builder()
-                        .status(StatusCode::NOT_FOUND)
-                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                        .body(Vec::new()),
+                    _ => Response::builder().status(StatusCode::NOT_FOUND).body(Vec::new()),
                 };
                 responder.respond(resp.unwrap_or_else(|_| Response::builder().status(StatusCode::INTERNAL_SERVER_ERROR).body(Vec::new()).expect("resp")));
             });

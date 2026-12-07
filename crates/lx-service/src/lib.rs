@@ -1,6 +1,8 @@
 //! One `call(cmd, args)` entry point used by both the Tauri app and the dev bridge.
 
 mod audiocache;
+mod bili;
+mod local;
 mod store;
 mod userapi;
 
@@ -36,6 +38,8 @@ pub struct Service {
     pub store: Store,
     pub userapis: UserApis,
     audio: Arc<AudioCache>,
+    local: local::LocalLib,
+    bili: bili::BiliDl,
     /// Loopback HTTP port for `<audio>` on WKWebView (custom schemes are MEDIA_ERR_SRC_NOT_SUPPORTED).
     audio_port: Mutex<Option<u16>>,
     lyric_cache: Mutex<HashMap<String, lx_core::LyricInfo>>,
@@ -85,8 +89,11 @@ fn to_json<T: serde::Serialize>(v: T) -> Result<Value> {
 impl Service {
     pub fn new(data_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&data_dir)?;
+        let store = Store::new(data_dir.join("store"))?;
         Ok(Self {
-            store: Store::new(data_dir.join("store"))?,
+            local: local::LocalLib::new(&store),
+            bili: bili::BiliDl::new(),
+            store,
             userapis: UserApis::new(data_dir.join("userapi"))?,
             audio: Arc::new(AudioCache::new(data_dir.join("cache").join("audio"))?),
             audio_port: Mutex::new(None),
@@ -142,6 +149,10 @@ impl Service {
             }
             "lyric" => {
                 let info: MusicInfo = arg(&args, "info")?;
+                if info.source == "local" {
+                    let path = self.local.allowed(&info.meta.song_id)?;
+                    return to_json(local::lyric(&path));
+                }
                 if let Some(l) = self.lyric_cache.lock().unwrap().get(&info.id) {
                     return to_json(l);
                 }
@@ -155,6 +166,9 @@ impl Service {
             }
             "pic" => {
                 let info: MusicInfo = arg(&args, "info")?;
+                if info.source == "local" {
+                    return Ok(info.meta.pic_url.map(Value::String).unwrap_or(Value::Null));
+                }
                 to_json(on_source!(info.source.as_str(), pic(&info))?)
             }
             "resizePic" => {
@@ -259,6 +273,78 @@ impl Service {
                 Some(p) => Ok(Value::String(format!("http://127.0.0.1:{p}"))),
                 None => Ok(Value::Null),
             },
+            "localDirs" => to_json(self.local.dirs()),
+            "localAddDir" => {
+                let dir: String = arg(&args, "dir")?;
+                to_json(self.local.add_dir(&self.store, &dir)?)
+            }
+            "localRemoveDir" => {
+                let dir: String = arg(&args, "dir")?;
+                to_json(self.local.remove_dir(&self.store, &dir)?)
+            }
+            // Reading tags of thousands of files blocks; keep it off the async workers.
+            "localScan" => {
+                let dirs = self.local.dir_paths();
+                to_json(tokio::task::spawn_blocking(move || local::scan(&dirs)).await?)
+            }
+            "localSong" => {
+                let path: String = arg(&args, "path")?;
+                to_json(local::song_from(&self.local.allowed(&path)?))
+            }
+            "localEditTags" => {
+                let p = self.local.allowed(&arg::<String>(&args, "path")?)?;
+                let name: String = arg_or(&args, "name", String::new());
+                let singer: String = arg_or(&args, "singer", String::new());
+                let album: String = arg_or(&args, "album", String::new());
+                if name.trim().is_empty() {
+                    bail!("歌名不能为空");
+                }
+                let song = tokio::task::spawn_blocking(move || -> Result<MusicInfo> {
+                    local::write_tags(&p, &name, &singer, &album)?;
+                    Ok(local::song_from(&p))
+                })
+                .await??;
+                to_json(song)
+            }
+            "localSrc" => {
+                let path: String = arg(&args, "path")?;
+                Ok(Value::String(self.local.token_for(&path)?))
+            }
+            "biliFind" => {
+                let text: String = arg(&args, "text")?;
+                self.bili.find(&text).await
+            }
+            "biliSearch" => {
+                let kw: String = arg(&args, "keyword")?;
+                self.bili.search(&kw, arg_or(&args, "page", 1u32).max(1)).await
+            }
+            "biliVideo" => {
+                let bvid: String = arg(&args, "bvid")?;
+                self.bili.video(&bvid).await
+            }
+            "biliDownload" => {
+                let bvid: String = arg(&args, "bvid")?;
+                let pages: Vec<u32> = arg_or(&args, "pages", Vec::new());
+                let dir = self.bili.dir(&self.store, &self.data_dir);
+                std::fs::create_dir_all(&dir).map_err(|e| anyhow!("建不了下载文件夹 {}：{e}", dir.display()))?;
+                // Downloads play from the local library, which only serves its own folders.
+                self.local.add_dir(&self.store, &dir.to_string_lossy())?;
+                to_json(self.bili.download(&bvid, &pages, dir).await?)
+            }
+            "biliTasks" => to_json(self.bili.tasks()),
+            "biliClearTasks" => {
+                self.bili.clear();
+                to_json(self.bili.tasks())
+            }
+            "biliDir" => Ok(Value::String(self.bili.dir(&self.store, &self.data_dir).to_string_lossy().into_owned())),
+            "biliSetDir" => {
+                let dir: String = arg(&args, "dir")?;
+                if !std::path::Path::new(&dir).is_dir() {
+                    bail!("{dir} 不是文件夹");
+                }
+                self.bili.set_dir(&self.store, &dir)?;
+                Ok(Value::String(dir))
+            }
             "storeGet" => {
                 let key: String = arg(&args, "key")?;
                 self.store.get(&key)
@@ -284,6 +370,9 @@ impl Service {
     /// The audio streams straight into `<audio>`; a copy goes into the cache in
     /// the background, so nothing waits on a full download.
     async fn music_url(&self, info: &MusicInfo, want: &str) -> Result<Value> {
+        if info.source == "local" {
+            bail!("本地歌曲不需要播放链接");
+        }
         let ids = self.userapis.ranked_ids(&info.source);
         let Some((first, rest)) = ids.split_first() else {
             if self.userapis.loaded() == 0 {
@@ -379,10 +468,25 @@ impl Service {
         json!({ "url": p.url, "quality": p.quality, "via": via, "fallback": fallback })
     }
 
-    /// Serves a cached audio file (Range requests supported so the player can seek).
-    pub async fn audio_http(&self, key: &str, range: Option<&str>, head: bool) -> Result<AudioBody> {
-        self.audio.serve(key, range, head).await
+    /// Requests to the loopback server: `/audio?k=` (cache) and `/local?k=`
+    /// (local music, by token). None for any other path.
+    pub async fn loopback(&self, url: &str, range: Option<&str>, head: bool) -> Option<Result<AudioBody>> {
+        let (route, query) = url.split_once('?')?;
+        let key = query
+            .split('&')
+            .find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == "k").map(|(_, v)| v.to_string()))
+            .and_then(|v| lx_core::urlencoding::decode(&v).ok().map(|s| s.into_owned()))
+            .unwrap_or_default();
+        Some(match route {
+            "/audio" => self.audio.serve(&key, range, head).await,
+            "/local" => match self.local.path_of(&key) {
+                Some(p) => audiocache::serve_file(&p, local::mime_for(&p).into(), range, head).await,
+                None => Err(anyhow!("unknown token")),
+            },
+            _ => return None,
+        })
     }
+
 
     /// Rewrites a cover URL to about `px` when its platform's CDN can size it.
     pub fn sized_pic(source: &str, url: &str, px: u32) -> String {
@@ -408,6 +512,10 @@ impl Service {
 
     /// Fetches a cover through a small disk cache. Returns (bytes, content type).
     pub async fn image(&self, url: &str) -> Result<(Vec<u8>, String)> {
+        if let Some(path) = url.strip_prefix("localcover:") {
+            let path = self.local.allowed(path)?;
+            return tokio::task::spawn_blocking(move || local::cover(&path)).await?;
+        }
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             bail!("bad image url");
         }
@@ -437,49 +545,43 @@ fn audio_loopback_thread(svc: Arc<Service>, server: tiny_http::Server) {
         let svc = svc.clone();
         let handle = handle.clone();
         std::thread::spawn(move || {
-            let url = req.url().to_string();
-            let mut resp = if *req.method() == tiny_http::Method::Options {
-                tiny_http::Response::from_data(Vec::new()).with_status_code(204)
-            } else if let Some(q) = url.strip_prefix("/audio?") {
-                let key = q
-                    .split('&')
-                    .find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == "k").map(|(_, v)| v.to_string()))
-                    .and_then(|v| lx_core::urlencoding::decode(&v).ok().map(|s| s.into_owned()))
-                    .unwrap_or_default();
-                let range = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string());
-                let head = *req.method() == tiny_http::Method::Head;
-                match handle.block_on(svc.audio_http(&key, range.as_deref(), head)) {
-                    Ok(body) => {
-                        let cl = if head { body.end.saturating_sub(body.start).saturating_add(1) } else { body.bytes.len() as u64 };
-                        let mut r = tiny_http::Response::from_data(body.bytes)
-                            .with_status_code(body.status)
-                            .with_header(tiny_http::Header::from_bytes("Content-Type", body.mime.as_bytes()).unwrap())
-                            .with_header(tiny_http::Header::from_bytes("Accept-Ranges", "bytes").unwrap())
-                            .with_header(tiny_http::Header::from_bytes("Content-Length", cl.to_string().as_bytes()).unwrap());
-                        if body.status == 206 {
-                            let cr = format!("bytes {}-{}/{}", body.start, body.end, body.total);
-                            r = r.with_header(tiny_http::Header::from_bytes("Content-Range", cr.as_bytes()).unwrap());
-                        }
-                        r
-                    }
-                    Err(_) => tiny_http::Response::from_string("not cached").with_status_code(404),
-                }
-            } else {
-                tiny_http::Response::from_string("not found").with_status_code(404)
-            };
-            for (k, v) in [
-                ("Access-Control-Allow-Origin", "*"),
-                ("Access-Control-Allow-Headers", "range, content-type"),
-                ("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS"),
-                ("Access-Control-Expose-Headers", "content-type, content-length, content-range, accept-ranges"),
-            ] {
-                if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()) {
-                    resp.add_header(h);
-                }
-            }
+            // No CORS headers: `<audio>` needs none, and without them other pages
+            // on this machine cannot read what this server returns.
+            let resp = loopback_response(&handle, &svc, &req)
+                .unwrap_or_else(|| tiny_http::Response::from_string("not found").with_status_code(404));
             let _ = req.respond(resp);
         });
     }
+}
+
+/// The loopback server's answer to `req` (`/audio?k=`, `/local?k=`), or None for
+/// another path. Shared by the app and the dev bridge.
+pub fn loopback_response(
+    handle: &tokio::runtime::Handle,
+    svc: &Service,
+    req: &tiny_http::Request,
+) -> Option<tiny_http::Response<std::io::Cursor<Vec<u8>>>> {
+    let range = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string());
+    let head = *req.method() == tiny_http::Method::Head;
+    let body = match handle.block_on(svc.loopback(req.url(), range.as_deref(), head))? {
+        Ok(b) => b,
+        Err(_) => return Some(tiny_http::Response::from_string("not found").with_status_code(404)),
+    };
+    let header = |k: &str, v: &str| tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).ok();
+    let cl = if head { body.end.saturating_sub(body.start).saturating_add(1) } else { body.bytes.len() as u64 };
+    let mut r = tiny_http::Response::from_data(body.bytes).with_status_code(body.status);
+    for h in [
+        header("Content-Type", &body.mime),
+        header("Accept-Ranges", "bytes"),
+        header("Content-Length", &cl.to_string()),
+        (body.status == 206).then(|| header("Content-Range", &format!("bytes {}-{}/{}", body.start, body.end, body.total))).flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        r.add_header(h);
+    }
+    Some(r)
 }
 
 fn sniff_image(b: &[u8]) -> &'static str {

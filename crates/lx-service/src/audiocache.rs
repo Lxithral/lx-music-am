@@ -363,30 +363,28 @@ impl AudioCache {
     }
 
     pub async fn serve(&self, key: &str, range: Option<&str>, head: bool) -> Result<AudioBody> {
-        let (mime, size) = {
+        let mime = {
             let mut map = self.index.lock().unwrap();
             let e = map.get_mut(key).ok_or_else(|| anyhow!("not cached"))?;
             e.at = now_secs();
-            (e.mime.clone(), e.size)
+            e.mime.clone()
         };
-        let path = self.path(key);
-        let meta = tokio::fs::metadata(&path).await?;
-        let total = meta.len().max(1);
-        let (start, end) = match range.and_then(|h| parse_range(h, total)) {
-            // The player asks for `bytes=0-` and reads on; answering in slices keeps
-            // a whole FLAC from being read into memory per request.
-            Some((a, b)) => (a, b.min(a + RANGE_SLICE - 1)),
-            None => (0, total - 1),
-        };
-        let status = if range.is_some() { 206 } else { 200 };
-        let bytes = if head {
-            Vec::new()
-        } else {
-            read_slice(&path, start, end).await?
-        };
-        let _ = size;
-        Ok(AudioBody { status, mime, total, start, end, bytes })
+        serve_file(&self.path(key), mime, range, head).await
     }
+}
+
+/// Answers a (Range) request for `path`.
+pub async fn serve_file(path: &Path, mime: String, range: Option<&str>, head: bool) -> Result<AudioBody> {
+    let total = tokio::fs::metadata(path).await?.len().max(1);
+    let (start, end) = match range.and_then(|h| parse_range(h, total)) {
+        // The player asks for `bytes=0-` and reads on; answering in slices keeps
+        // a whole FLAC from being read into memory per request.
+        Some((a, b)) => (a, b.min(a + RANGE_SLICE - 1)),
+        None => (0, total - 1),
+    };
+    let status = if range.is_some() { 206 } else { 200 };
+    let bytes = if head { Vec::new() } else { read_slice(path, start, end).await? };
+    Ok(AudioBody { status, mime, total, start, end, bytes })
 }
 
 fn file_is_audio(path: &Path) -> bool {

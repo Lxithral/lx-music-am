@@ -12,7 +12,7 @@ const zoom = async () => isTauri && (await win()).toggleMaximize()
 
 <template>
   <div class="lights">
-    <button class="l close" title="关闭到菜单栏，后台继续播放" @click="close">
+    <button class="l close" title="关闭窗口，音乐继续播放" @click="close">
       <svg viewBox="0 0 12 12"><path d="m3.6 3.6 4.8 4.8m0-4.8L3.6 8.4" /></svg>
     </button>
     <button class="l min" title="最小化" @click="minimize">

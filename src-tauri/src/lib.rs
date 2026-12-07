@@ -12,11 +12,6 @@ struct AppFlags {
 }
 
 fn show_main(app: &tauri::AppHandle) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-        let _ = app.set_dock_visibility(true);
-    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -24,14 +19,11 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 
-fn hide_to_menu_bar(app: &tauri::AppHandle) {
+/// Closing only hides the window: music keeps playing, the app stays in the
+/// Dock (clicking it brings the window back) and in the menu bar / tray.
+fn hide_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.set_dock_visibility(false);
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
 }
 
@@ -181,7 +173,7 @@ pub fn run() {
                     return;
                 }
                 api.prevent_close();
-                hide_to_menu_bar(&window.app_handle());
+                hide_main(&window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![call, open_url])

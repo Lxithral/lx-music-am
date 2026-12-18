@@ -102,6 +102,9 @@ audio.addEventListener('playing', () => {
   fails = 0
   refetchedFor = ''
   skipCacheFor = ''
+  // WebKit only advertises previous/next to the system panel for handlers
+  // registered while the element is already playing, so re-sync here.
+  syncMediaSession()
 })
 audio.addEventListener('pause', () => (player.playing = false))
 audio.addEventListener('waiting', () => (player.loading = true))
@@ -441,9 +444,15 @@ export function next(auto = false) {
   void load(i)
 }
 
-export function prev() {
+/**
+ * `rewindFirst` is Music.app's habit: past a few seconds, "previous" restarts
+ * the current track instead of moving to the previous one. The in-app buttons
+ * keep it; the system Now Playing controls pass `false` (the Chinese players' habit,
+ * where "previous" always means the previous track).
+ */
+export function prev(rewindFirst = true) {
   // Restart the song, unless the element still holds the one before it.
-  if (srcSeq === loadSeq && audio.currentTime > 3) {
+  if (rewindFirst && srcSeq === loadSeq && audio.currentTime > 3) {
     audio.currentTime = 0
     return
   }
@@ -483,9 +492,18 @@ function updateMediaSession(song: MusicInfo) {
   }
 }
 
-if ('mediaSession' in navigator) {
+/**
+ * Pushes our controls to the system Now Playing panel (macOS menu bar / Control
+ * Center, Windows SMTC, GNOME). WebKit ignores handlers registered before the
+ * element became "Now Playing" and then falls back to the ±10s skip commands,
+ * which is why this runs on every `playing` event instead of once at import.
+ * The panel's previous/next always move to the neighbouring track; only the
+ * in-app buttons keep the rewind-first behaviour (see `prev()`).
+ */
+function syncMediaSession() {
+  if (!('mediaSession' in navigator)) return
   const ms = navigator.mediaSession
-  const set = (a: MediaSessionAction, h: MediaSessionActionHandler) => {
+  const set = (a: MediaSessionAction, h: MediaSessionActionHandler | null) => {
     try {
       ms.setActionHandler(a, h)
     } catch {
@@ -495,9 +513,15 @@ if ('mediaSession' in navigator) {
   set('play', () => toggle())
   set('pause', () => audio.pause())
   set('nexttrack', () => next())
-  set('previoustrack', () => prev())
+  set('previoustrack', () => prev(false))
   set('seekto', d => d.seekTime != null && seek(d.seekTime))
+  // Leaving the defaults in place makes the system show rewind/fast-forward
+  // instead of previous/next, so opt out of them explicitly.
+  set('seekbackward', null)
+  set('seekforward', null)
+  if (current.value) updateMediaSession(current.value)
 }
+syncMediaSession()
 
 // ---- persistence -------------------------------------------------------------
 let restored = false

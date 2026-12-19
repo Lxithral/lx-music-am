@@ -240,7 +240,8 @@ impl Service {
             "audioCached" => {
                 let song_id: String = arg(&args, "songId")?;
                 let quality: String = arg_or(&args, "quality", "320k".to_string());
-                match self.audio.lookup(&song_id, &quality) {
+                let others: Vec<String> = arg_or(&args, "others", Vec::new());
+                match self.audio.lookup_any(&song_id, &others, &quality) {
                     Some(h) => to_json(h),
                     None => Ok(Value::Null),
                 }

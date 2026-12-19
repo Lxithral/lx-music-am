@@ -37,6 +37,12 @@ export function now(): number {
 }
 
 let loadSeq = 0
+/**
+ * The load that set `audio.src`. While a newer load is still fetching its link,
+ * the element holds the previous song's stream: its 'error' and 'ended' events
+ * are about that song, and acting on them failed or skipped the new one.
+ */
+let srcSeq = 0
 let fails = 0
 /**
  * Where to start a song once its stream loads (restored queue, a seek before the
@@ -101,13 +107,14 @@ audio.addEventListener('pause', () => (player.playing = false))
 audio.addEventListener('waiting', () => (player.loading = true))
 audio.addEventListener('canplay', () => (player.loading = false))
 audio.addEventListener('ended', () => {
+  if (srcSeq !== loadSeq) return
   if (settings.repeat === 'one') {
     audio.currentTime = 0
     void audio.play()
   } else next(true)
 })
 audio.addEventListener('error', () => {
-  if (!audio.src || !current.value) return
+  if (!audio.src || !current.value || srcSeq !== loadSeq) return
   const code = audio.error?.code
   const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
   const why =
@@ -119,12 +126,21 @@ audio.addEventListener('error', () => {
         ? '网络错误'
         : '无法播放'
   const song = current.value
-  // A cached file that will not play: drop it and stream the song instead.
   if (cacheKeyFor) {
-    void api.audioCacheDrop(cacheKeyFor)
+    const key = cacheKeyFor
     cacheKeyFor = ''
-    skipCacheFor = song.id
     loadedUrlFor = ''
+    // It played for a while, so the file is fine (the connection dropped, say
+    // during a long pause): open it again where it was, once.
+    if (player.time > 1 && refetchedFor !== song.id) {
+      refetchedFor = song.id
+      setPendingSeek(song.id, player.time)
+      void load(player.index, true)
+      return
+    }
+    // A cached file that will not play: drop it and stream the song instead.
+    void api.audioCacheDrop(key)
+    skipCacheFor = song.id
     setPendingSeek(song.id, player.time > 1 ? player.time : 0)
     void load(player.index, true)
     return
@@ -172,7 +188,9 @@ function fail(msg: string) {
   toast(msg, 'error', 3600)
   fails++
   if (settings.autoSkip && player.queue.length > 1 && fails < Math.min(player.queue.length, 5)) {
-    setTimeout(() => next(true), 1200)
+    // Not if another song was opened (or this one retried) in the meantime.
+    const seq = loadSeq
+    setTimeout(() => seq === loadSeq && !player.playing && next(true), 1200)
   }
 }
 
@@ -235,9 +253,18 @@ async function load(index: number, autoplay = true) {
       src = await localPlaySrc(await api.localSrc(song.meta.songId))
       if (seq !== loadSeq) return
     } else {
-      const pick = altOf(song).pick ?? song
-      const hit = skipCacheFor === song.id ? null : await api.audioCached(pick.id, settings.quality).catch(() => null)
+      const a = altOf(song)
+      // A song that last played from another platform's copy (its own failed)
+      // is cached under that copy's id: look there too before going online.
+      const others = a.pick ? [] : (song.alts ?? []).map(x => x.id)
+      const hit = skipCacheFor === song.id ? null : await api.audioCached((a.pick ?? song).id, settings.quality, others).catch(() => null)
       if (seq !== loadSeq) return
+      const copy = hit && !a.pick ? song.alts?.find(x => x.id === hit.songId) : undefined
+      if (copy) {
+        a.tried.add(copy.id)
+        a.pick = copy
+      }
+      const pick = a.pick ?? song
       src = hit ? await playSrc(hit) : null
       if (hit && src) {
         cacheKeyFor = hit.key
@@ -260,6 +287,7 @@ async function load(index: number, autoplay = true) {
       }
     }
     loadedUrlFor = song.id
+    srcSeq = seq
     audio.src = src
     const t = pendingSeekFor(song.id)
     pendingSeek = null
@@ -414,7 +442,8 @@ export function next(auto = false) {
 }
 
 export function prev() {
-  if (audio.currentTime > 3) {
+  // Restart the song, unless the element still holds the one before it.
+  if (srcSeq === loadSeq && audio.currentTime > 3) {
     audio.currentTime = 0
     return
   }

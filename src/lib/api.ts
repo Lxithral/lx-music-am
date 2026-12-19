@@ -120,8 +120,13 @@ export const api = {
   songlistDetail: (source: Source, id: string, page = 1) => call<SongListDetail>('songlistDetail', { source, id, page }),
   musicUrl: (info: MusicInfo, quality: Quality) =>
     call<{ url: string; quality: Quality; via?: string; fallback?: boolean }>('musicUrl', { info, quality }),
-  audioCached: (songId: string, quality: Quality) =>
-    call<{ key: string; path: string; quality: Quality; mime: string; via?: string | null } | null>('audioCached', { songId, quality }),
+  /** The cached file for `songId`, else for the first of `others` (copies on other platforms) that has one. */
+  audioCached: (songId: string, quality: Quality, others: string[] = []) =>
+    call<{ songId: string; key: string; path: string; quality: Quality; mime: string; via?: string | null } | null>('audioCached', {
+      songId,
+      quality,
+      others,
+    }),
   audioCacheSave: (songId: string, quality: Quality, url: string, via?: string) =>
     call<{ key: string; path: string; quality: Quality; mime: string; via?: string | null } | null>('audioCacheSave', { songId, quality, url, via }),
   audioCacheDrop: (key: string) => call<boolean>('audioCacheDrop', { key }),

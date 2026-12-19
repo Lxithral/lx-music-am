@@ -29,6 +29,8 @@ pub struct Entry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
+    /// The song (or other-platform copy) the file was cached under.
+    pub song_id: String,
     pub key: String,
     pub path: String,
     pub quality: String,
@@ -208,6 +210,7 @@ impl AudioCache {
             let e = map.get_mut(&key)?;
             e.at = now_secs();
             Hit {
+                song_id: song_id.to_string(),
                 key: key.clone(),
                 path: path.to_string_lossy().into_owned(),
                 quality: e.quality.clone(),
@@ -217,6 +220,12 @@ impl AudioCache {
         };
         self.save_index(&map);
         Some(hit)
+    }
+
+    /// Like `lookup`, then each of `others` in turn: a song that last played from
+    /// another platform's copy is cached under that copy's id.
+    pub fn lookup_any(&self, song_id: &str, others: &[String], want: &str) -> Option<Hit> {
+        std::iter::once(song_id).chain(others.iter().map(String::as_str)).find_map(|id| self.lookup(id, want))
     }
 
     pub fn info(&self) -> (u64, u32) {
@@ -423,6 +432,23 @@ mod tests {
         assert_eq!(parse_range("bytes=500-", 1000), Some((500, 999)));
         assert_eq!(parse_range("bytes=-10", 1000), Some((990, 999)));
         assert_eq!(parse_range("bytes=5-1", 1000), None);
+    }
+
+    #[test]
+    fn finds_a_copy_cached_under_another_platform() {
+        let dir = std::env::temp_dir().join(format!("lx-audiocache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::new(dir.clone()).unwrap();
+        let key = cache_key("kg_1", "320k");
+        std::fs::write(cache.path(&key), b"ID3\x04 fake mp3").unwrap();
+        let entry = Entry { song_id: "kg_1".into(), quality: "320k".into(), mime: "audio/mpeg".into(), size: 15, at: 0, via: None };
+        cache.index.lock().unwrap().insert(key.clone(), entry);
+
+        assert!(cache.lookup("tx_1", "320k").is_none());
+        let hit = cache.lookup_any("tx_1", &["wy_1".into(), "kg_1".into()], "320k").unwrap();
+        assert_eq!((hit.song_id.as_str(), hit.key.as_str()), ("kg_1", key.as_str()));
+        assert!(cache.lookup_any("tx_1", &["wy_1".into()], "320k").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

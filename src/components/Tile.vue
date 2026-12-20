@@ -115,4 +115,5 @@ const emit = defineEmits<{ (e: 'open'): void; (e: 'play'): void }>()
   font-size: 13px;
   color: var(--text-2);
 }
+
 </style>

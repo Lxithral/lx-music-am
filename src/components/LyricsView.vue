@@ -29,6 +29,10 @@ let ro: ResizeObserver | undefined
 let wordEls: HTMLElement[] = []
 let wordElsFor = -1
 let lastWordAt = 0
+let lyricDrag:
+  | { pointerId: number; startY: number; startOffset: number; moved: boolean }
+  | null = null
+let suppressLyricClickUntil = 0
 
 const lines = computed(() => player.lyric.lines)
 const showCountdown = computed(() => idx.value < 0 && (lines.value[0]?.time ?? 0) > 3)
@@ -39,7 +43,7 @@ function measure() {
   height.value = box.value?.clientHeight ?? 600
 }
 watch(
-  () => [lines.value, settings.showTranslation, settings.showRoma, props.compact],
+  () => [lines.value, settings.showTranslation, settings.showRoma, props.compact, settings.lyricScale],
   async () => {
     lineEls.value = []
     idx.value = -1
@@ -70,17 +74,37 @@ const innerStyle = computed(() => {
 })
 
 function lineStyle(i: number) {
+  if (i === idx.value || manual.value) return {}
   const dist = Math.abs(i - idx.value)
-  if (!dist || manual.value || settings.perfMode || !settings.lyricBlur) return {}
-  const blur = Math.min(dist, 8) * (props.compact ? 1.1 : 3)
-  return { filter: `blur(${blur}px)` }
+  if (settings.perfMode) return { opacity: Math.max(0.3, 1 - dist * 0.12) }
+  // Layered depth: lines drift away from the active row (a couple of pixels per
+  // row, capped) while they fade and blur, so the column reads as a stack that
+  // eases up line by line instead of one rigid block.
+  const cap = Math.min(dist, 6)
+  const dy = Math.min(cap, 4) * (i > idx.value ? 1 : -1) * 2
+  const blur = settings.lyricBlur ? cap * (props.compact ? 1.1 : 2.6) : 0
+  return {
+    opacity: Math.max(0.3, 1 - cap * 0.11),
+    transform: `translate3d(0, ${dy}px, 0) scale(${(1 - cap * 0.006).toFixed(3)})`,
+    filter: blur ? `blur(${blur.toFixed(1)}px)` : undefined,
+    // Line-by-line lag: rows farther from the active one settle a beat later, so
+    // the column scrolls as a cascade instead of one rigid block.
+    transitionDelay: `${Math.min(dist, 5) * 35}ms`,
+  }
 }
 
 function onWheel(e: WheelEvent) {
   manual.value = true
-  manualOffset.value += e.deltaY
+  manualOffset.value = clampManual(manualOffset.value + e.deltaY)
+  holdManual()
+}
+
+function clampManual(value: number): number {
   const maxTop = tops.value[tops.value.length - 1] ?? 0
-  manualOffset.value = Math.max(baseY.value - height.value * 0.8, Math.min(manualOffset.value, baseY.value + maxTop))
+  return Math.max(baseY.value - height.value * 0.8, Math.min(value, baseY.value + maxTop))
+}
+
+function holdManual() {
   clearTimeout(manualTimer)
   manualTimer = setTimeout(() => {
     manual.value = false
@@ -88,19 +112,50 @@ function onWheel(e: WheelEvent) {
   }, 2600)
 }
 
+function onPointerDown(e: PointerEvent) {
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  if (!lines.value.length) return
+  lyricDrag = { pointerId: e.pointerId, startY: e.clientY, startOffset: manualOffset.value, moved: false }
+}
+
+function onPointerMove(e: PointerEvent) {
+  if (!lyricDrag || e.pointerId !== lyricDrag.pointerId) return
+  const dy = e.clientY - lyricDrag.startY
+  if (!lyricDrag.moved && Math.abs(dy) < 6) return
+  if (!lyricDrag.moved) {
+    lyricDrag.moved = true
+    manual.value = true
+    clearTimeout(manualTimer)
+    ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+  }
+  manualOffset.value = clampManual(lyricDrag.startOffset - dy)
+  e.preventDefault()
+}
+
+function onPointerEnd(e: PointerEvent) {
+  if (!lyricDrag || e.pointerId !== lyricDrag.pointerId) return
+  const moved = lyricDrag.moved
+  lyricDrag = null
+  if (moved) {
+    suppressLyricClickUntil = performance.now() + 350
+    holdManual()
+  }
+}
+
 function click(i: number) {
+  if (performance.now() < suppressLyricClickUntil) return
   const l = lines.value[i]
   if (!l) return
   manual.value = false
   manualOffset.value = 0
-  seek(l.time)
+  seek(l.time + settings.lyricOffset)
 }
 
 function tick() {
   raf = requestAnimationFrame(tick)
   const ls = lines.value
   if (!ls.length) return
-  const t = now()
+  const t = now() - settings.lyricOffset
   const i = activeIndex(ls, t)
   if (i !== idx.value) {
     idx.value = i
@@ -161,7 +216,17 @@ function setRef(el: unknown, i: number) {
 </script>
 
 <template>
-  <div ref="box" class="lyrics" :class="{ light, compact, manual }" @wheel.prevent="onWheel">
+  <div
+    ref="box"
+    class="lyrics"
+    :class="{ light, compact, manual }"
+    :style="{ '--lyric-scale': settings.lyricScale }"
+    @wheel.prevent="onWheel"
+    @pointerdown="onPointerDown"
+    @pointermove="onPointerMove"
+    @pointerup="onPointerEnd"
+    @pointercancel="onPointerEnd"
+  >
     <div v-if="!current" class="state">没有在播放</div>
     <div v-else-if="player.lyric.loading" class="state"><span class="spin" /></div>
     <div v-else-if="!lines.length" class="state">{{ player.lyric.error || '暂无歌词' }}</div>
@@ -200,24 +265,28 @@ function setRef(el: unknown, i: number) {
 .lyrics {
   --hl: var(--text);
   --dim: var(--text-3);
-  --size: 22px;
+  --base-size: 22px;
+  --size: calc(var(--base-size) * var(--lyric-scale, 1));
   position: relative;
   height: 100%;
   overflow: hidden;
-  mask-image: linear-gradient(to bottom, #000 0, #000 82%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 82%, transparent 100%);
+  touch-action: none;
+  /* Fade both ends: the lyric column is clipped at the toolbar's bottom edge,
+     so without a top fade the first entering line shows a hard flat top. */
+  mask-image: linear-gradient(to bottom, transparent 0, #000 15%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 15%, #000 82%, transparent 100%);
 }
 .lyrics.light {
   --hl: #fff;
   --dim: rgba(255, 255, 255, 0.34);
-  --size: clamp(26px, 2.5vw, 40px);
+  --base-size: clamp(26px, 2.5vw, 40px);
 }
 .lyrics.compact {
-  --size: 19px;
+  --base-size: 19px;
 }
 .inner {
   padding: 0 8% 0 4%;
-  transition: transform 0.65s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .compact .inner {
   padding: 0 18px;
@@ -240,15 +309,14 @@ function setRef(el: unknown, i: number) {
   line-height: 1.22;
   letter-spacing: -0.012em;
   color: var(--dim);
-  transform: scale(0.98);
-  transform-origin: 0 100%;
-  transition: color 0.35s ease, opacity 0.3s ease, filter 0.3s ease, transform 0.3s cubic-bezier(0.42, 0, 0.58, 1);
+  transform-origin: 0 50%;
+  transition: color 0.35s ease, opacity 0.5s ease, filter 0.5s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
   cursor: pointer;
 }
 .line.active {
   color: var(--hl);
-  transform: scale(1);
-  transition: color 0.35s ease, opacity 0.3s ease, filter 0.3s ease, transform 0.6s cubic-bezier(0, 0, 0.2, 1);
+  transform: scale(1.03);
+  transition: color 0.35s ease, opacity 0.5s ease, filter 0.5s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .credits {
   margin-top: 28px;

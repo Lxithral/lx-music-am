@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { cached } from '../lib/api'
 import { hotSearchAll, searchAll, searchPlaylistsAll, songKey } from '../lib/aggregate'
@@ -16,12 +16,11 @@ const route = useRoute()
 const router = useRouter()
 const q = computed(() => String(route.query.q ?? '').trim())
 const songs = ref<MusicInfo[]>([])
-const page = ref(0)
+const page = ref(1)
 const allPage = ref(1)
 const loading = ref(false)
 const error = ref('')
 const hot = ref<string[]>([])
-const sentinel = ref<HTMLElement>()
 // Remember the platform filter across searches and restarts; "全部" is still
 // one of the possible remembered values.
 const active = ref<Source | 'all'>(settings.lastSource)
@@ -29,7 +28,7 @@ watch(active, v => (settings.lastSource = v))
 let seq = 0
 const type = ref<'music' | 'songlist'>('music')
 const lists = ref<SongListItem[]>([])
-const listPage = ref(0)
+const listPage = ref(1)
 const listAllPage = ref(1)
 const listLoading = ref(false)
 const listError = ref('')
@@ -38,28 +37,28 @@ let listSeq = 0
 const filtered = computed(() => (active.value === 'all' ? songs.value : songs.value.filter(s => s.source === active.value)))
 const filteredLists = computed(() => (active.value === 'all' ? lists.value : lists.value.filter(l => l.source === active.value)))
 
-async function more(reset = false) {
+/** Loads exactly one page; search is paged, not infinite, like the original app. */
+async function fetchSongs(target: number) {
   if (!q.value) return
-  if (reset) {
-    seq++
-    songs.value = []
-    page.value = 0
-    allPage.value = 1
-    error.value = ''
-  }
-  if (loading.value && !reset) return
-  if (page.value >= allPage.value) return
-  const my = seq
+  const my = ++seq
   loading.value = true
+  error.value = ''
   try {
-    const r = await searchAll(q.value, page.value + 1, 30)
+    const r = await searchAll(q.value, target, 30)
     if (my !== seq) return
-    const have = new Set(songs.value.map(songKey))
-    const added = r.list.filter(s => !have.has(songKey(s)))
-    songs.value.push(...added)
-    page.value++
-    allPage.value = r.allPage || 1
-    if (!added.length) allPage.value = page.value
+    const seen = new Set<string>()
+    songs.value = r.list.filter(s => {
+      const k = `${s.source}:${s.id}`
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
+    page.value = target
+    allPage.value = Math.max(target, r.allPage || 1)
+    if (!songs.value.length && target > 1) {
+      allPage.value = target - 1
+      return fetchSongs(target - 1)
+    }
   } catch (e) {
     if (my === seq) error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -67,28 +66,27 @@ async function more(reset = false) {
   }
 }
 
-async function moreLists(reset = false) {
+async function fetchLists(target: number) {
   if (!q.value) return
-  if (reset) {
-    listSeq++
-    lists.value = []
-    listPage.value = 0
-    listAllPage.value = 1
-    listError.value = ''
-  }
-  if (listLoading.value && !reset) return
-  if (listPage.value >= listAllPage.value) return
-  const my = listSeq
+  const my = ++listSeq
   listLoading.value = true
+  listError.value = ''
   try {
-    const r = await searchPlaylistsAll(q.value, listPage.value + 1, 24)
+    const r = await searchPlaylistsAll(q.value, target, 30)
     if (my !== listSeq) return
-    const have = new Set(lists.value.map(l => `${l.source}:${l.id}`))
-    const added = r.list.filter(l => !have.has(`${l.source}:${l.id}`))
-    lists.value.push(...added)
-    listPage.value++
-    listAllPage.value = r.allPage || 1
-    if (!added.length) listAllPage.value = listPage.value
+    const seen = new Set<string>()
+    lists.value = r.list.filter(l => {
+      const k = `${l.source}:${l.id}`
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
+    listPage.value = target
+    listAllPage.value = Math.max(target, r.allPage || 1)
+    if (!lists.value.length && target > 1) {
+      listAllPage.value = target - 1
+      return fetchLists(target - 1)
+    }
   } catch (e) {
     if (my === listSeq) listError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -96,14 +94,25 @@ async function moreLists(reset = false) {
   }
 }
 
-function loadMore() {
-  if (type.value === 'music') void more()
-  else void moreLists()
+function reload() {
+  if (type.value === 'music') {
+    page.value = 1
+    void fetchSongs(1)
+  } else {
+    listPage.value = 1
+    void fetchLists(1)
+  }
 }
 
-function reload() {
-  if (type.value === 'music') void more(true)
-  else void moreLists(true)
+function goPage(p: number) {
+  if (type.value === 'music') {
+    const target = Math.min(Math.max(1, p), Math.max(1, allPage.value))
+    if (target !== page.value) void fetchSongs(target)
+  } else {
+    const target = Math.min(Math.max(1, p), Math.max(1, listAllPage.value))
+    if (target !== listPage.value) void fetchLists(target)
+  }
+  document.querySelector('main.main')?.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 watch(q, () => {
@@ -116,13 +125,9 @@ function openList(l: SongListItem) {
   void router.push({ path: `/playlist/${l.source}/${encodeURIComponent(l.id)}` })
 }
 
-let io: IntersectionObserver | undefined
 onMounted(() => {
   cached('hot:all', hotSearchAll).then(h => (hot.value = h)).catch(() => {})
-  io = new IntersectionObserver(es => es.some(e => e.isIntersecting) && loadMore(), { rootMargin: '600px' })
-  if (sentinel.value) io.observe(sentinel.value)
 })
-onBeforeUnmount(() => io?.disconnect())
 const go = (t: string) => router.push({ path: '/search', query: { q: t } })
 </script>
 
@@ -144,8 +149,8 @@ const go = (t: string) => router.push({ path: '/search', query: { q: t } })
         <Transition name="fade-blur">
           <SourceSwitch v-if="settings.showSourceSwitch" v-model="active" all />
         </Transition>
-        <span v-if="type === 'music' && filtered.length" class="count">{{ filtered.length.toLocaleString() }} 个结果</span>
-        <span v-else-if="type === 'songlist' && filteredLists.length" class="count">{{ filteredLists.length.toLocaleString() }} 个歌单</span>
+        <span v-if="type === 'music' && filtered.length" class="count">本页 {{ filtered.length.toLocaleString() }} 首</span>
+        <span v-else-if="type === 'songlist' && filteredLists.length" class="count">本页 {{ filteredLists.length.toLocaleString() }} 个歌单</span>
       </div>
       <template v-if="type === 'music'">
         <div v-if="filtered.length" :key="active" class="results">
@@ -176,9 +181,13 @@ const go = (t: string) => router.push({ path: '/search', query: { q: t } })
         <div v-else-if="!listLoading && !listError" class="empty"><b>没有结果</b>换个关键词试试。</div>
         <div v-if="listError" class="empty"><b>搜索出错了</b>{{ listError }}</div>
       </template>
-      <div ref="sentinel" class="foot">
-        <span v-if="type === 'music' ? loading : listLoading" class="spin" />
-        <span v-else-if="type === 'music' ? songs.length && page >= allPage : lists.length && listPage >= listAllPage" class="end">没有更多了</span>
+      <div v-if="type === 'music' ? songs.length || loading : lists.length || listLoading" class="foot pager">
+        <button class="pg-btn" :disabled="(type === 'music' ? page : listPage) <= 1 || loading || listLoading" @click="goPage(1)">首页</button>
+        <button class="pg-btn" :disabled="(type === 'music' ? page : listPage) <= 1 || loading || listLoading" @click="goPage((type === 'music' ? page : listPage) - 1)">上一页</button>
+        <span class="pg-info">第 {{ type === 'music' ? page : listPage }} / {{ type === 'music' ? allPage : listAllPage }} 页</span>
+        <button class="pg-btn" :disabled="(type === 'music' ? page : listPage) >= (type === 'music' ? allPage : listAllPage) || loading || listLoading" @click="goPage((type === 'music' ? page : listPage) + 1)">下一页</button>
+        <button class="pg-btn" :disabled="(type === 'music' ? page : listPage) >= (type === 'music' ? allPage : listAllPage) || loading || listLoading" @click="goPage(type === 'music' ? allPage : listAllPage)">尾页</button>
+        <span v-if="loading || listLoading" class="spin" />
       </div>
     </template>
     <template v-else>
@@ -241,10 +250,45 @@ const go = (t: string) => router.push({ path: '/search', query: { q: t } })
   color: var(--accent);
   font-weight: 600;
 }
+button.link {
+  background: none;
+  border: none;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
 .foot {
   height: 70px;
   display: grid;
   place-items: center;
+}
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.pg-btn {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.pg-btn:hover:not(:disabled) {
+  background: var(--fill-strong);
+  color: var(--text);
+}
+.pg-btn:disabled {
+  opacity: 0.4;
+}
+.pg-info {
+  min-width: 90px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12px;
 }
 .end {
   color: var(--text-3);

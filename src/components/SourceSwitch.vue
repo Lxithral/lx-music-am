@@ -9,9 +9,6 @@ const emit = defineEmits<{ 'update:modelValue': [Source | 'all'] }>()
 
 <template>
   <div class="src-switch" role="tablist" aria-label="音乐来源">
-    <button v-if="all" role="tab" :aria-selected="modelValue === 'all'" :class="{ on: modelValue === 'all' }" @click="emit('update:modelValue', 'all')">
-      全部
-    </button>
     <button
       v-for="s in SOURCES"
       :key="s"
@@ -21,6 +18,9 @@ const emit = defineEmits<{ 'update:modelValue': [Source | 'all'] }>()
       @click="emit('update:modelValue', s)"
     >
       {{ SOURCE_NAMES[s] }}
+    </button>
+    <button v-if="all" role="tab" :aria-selected="modelValue === 'all'" :class="{ on: modelValue === 'all' }" @click="emit('update:modelValue', 'all')">
+      全部
     </button>
   </div>
 </template>

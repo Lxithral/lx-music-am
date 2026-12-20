@@ -3,9 +3,8 @@
 // on three slowly drifting layers. Cheap: no live blur filters.
 //
 // Memory: WebKit rasterizes a layer with a running transform animation at its
-// laid-out size, so 150vmax layers cost ~100 MB each on a Retina screen (about
-// 280 MB for the set, double during a cross-fade). Each layer is therefore laid
-// out 1/20 of its visual size and blown up by `scale()`; the GPU does the
+// laid-out size, so full-viewport layers cost ~100 MB each on a Retina screen
+// (about 280 MB for the set, double during a cross-fade). Each layer is laid
 // upscaling and the whole set costs a few MB. The blob's soft edge is baked into
 // the image instead of a CSS mask, which would need its own full-size buffer.
 import { ref, watch } from 'vue'
@@ -87,7 +86,7 @@ watch(
 </script>
 
 <template>
-  <div class="bg" :class="{ still: !settings.animatedBackground || settings.perfMode }">
+  <div class="bg" :class="{ still: !settings.animatedBackground || settings.perfMode || !src }">
     <TransitionGroup name="fade">
       <div v-for="l in layers" :key="l.key" class="set">
         <img class="layer a" :src="l.plain" alt="" draggable="false" />
@@ -111,8 +110,10 @@ watch(
   position: absolute;
   inset: 0;
 }
-/* Visual sizes are 150/120/90vmax; each box is 1/20 of that, centred on the same
-   point, and `spin` scales it back up by 20 (see the note at the top). */
+/* Visual sizes are 195/138/103vmax; each box is 1/20 of that, centred on the
+   same point, and `spin` scales it back up by 20 (see the note at the top).
+   The opaque top layer must oversize the viewport so a rotating corner never
+   enters the window. */
 .layer {
   position: absolute;
   display: block;
@@ -120,14 +121,14 @@ watch(
   user-select: none;
   pointer-events: none;
 }
-.bg:not(.still) .layer {
+.bg:not(.still) .a {
   will-change: transform;
 }
 .a {
-  width: 7.5vmax;
-  height: 7.5vmax;
-  left: calc(35vmax - 3.75vmax);
-  top: calc(20vmax - 3.75vmax);
+  width: 8.5vmax;
+  height: 8.5vmax;
+  left: calc(35vmax - 4.25vmax);
+  top: calc(20vmax - 4.25vmax);
   animation: spin 70s linear infinite;
 }
 .b {
@@ -136,7 +137,7 @@ watch(
   left: calc(100vw - 10vmax - 3vmax);
   top: calc(100vh - 5vmax - 3vmax);
   opacity: 0.9;
-  animation: spin 48s linear infinite reverse;
+  transform: scale(23);
 }
 .c {
   width: 4.5vmax;
@@ -144,12 +145,11 @@ watch(
   left: calc(20vmax - 2.25vmax);
   top: calc(100vh - 2.25vmax);
   opacity: 0.8;
-  animation: spin 36s linear infinite;
-  animation-delay: -12s;
+  transform: scale(23) rotate(140deg);
 }
 .still .layer {
   animation: none;
-  transform: scale(20);
+  transform: scale(23);
 }
 .shade {
   position: absolute;

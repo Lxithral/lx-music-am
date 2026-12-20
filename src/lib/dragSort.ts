@@ -12,11 +12,31 @@ import { ref } from 'vue'
  * FLIP animation), so the list itself shows the drop position instead of a
  * floating outline. A cloned card follows the pointer as the ghost.
  */
-export function useDragSort(enabled: () => boolean, onMove: (from: number, to: number) => void) {
+const PRESS_FEEDBACK_MS = 120
+const LONG_PRESS_MS = 430
+const TOUCH_SLOP = 8
+
+export function useDragSort(
+  enabled: () => boolean,
+  onMove: (from: number, to: number) => void,
+  onLongPress?: (e: PointerEvent, index: number) => void,
+) {
   const from = ref(-1)
   const slot = ref(-1)
   let press:
-    | { x: number; y: number; i: number; el: HTMLElement; rect: DOMRect; parent: HTMLElement }
+    | {
+        x: number
+        y: number
+        i: number
+        pointerId: number
+        el: HTMLElement
+        rect: DOMRect
+        parent: HTMLElement
+        pressTimer?: ReturnType<typeof setTimeout>
+        armTimer?: ReturnType<typeof setTimeout>
+        armed: boolean
+        menuOpened: boolean
+      }
     | null = null
   let ghost: HTMLElement | null = null
   let placeholder: HTMLElement | null = null
@@ -26,23 +46,99 @@ export function useDragSort(enabled: () => boolean, onMove: (from: number, to: n
   let grabDx = 0
   let grabDy = 0
 
+  function blockNextClick() {
+    draggedUntil = Date.now() + 450
+    const block = (ev: Event) => {
+      ev.stopPropagation()
+      ev.preventDefault()
+    }
+    window.addEventListener('click', block, { capture: true, once: true })
+    setTimeout(() => window.removeEventListener('click', block, true), 500)
+  }
+
+  function clearPressVisual(p = press) {
+    if (!p) return
+    clearTimeout(p.pressTimer)
+    clearTimeout(p.armTimer)
+    p.pressTimer = p.armTimer = undefined
+    p.el.classList.remove('touch-pressing', 'touch-armed')
+    try {
+      if (p.el.hasPointerCapture(p.pointerId)) p.el.releasePointerCapture(p.pointerId)
+    } catch {}
+  }
+
+  function fireLongPress(p = press) {
+    if (!p || p.menuOpened || !onLongPress) return
+    p.menuOpened = true
+    blockNextClick()
+    const ev = new PointerEvent('pointerdown', {
+      clientX: p.x,
+      clientY: p.y,
+      pointerId: p.pointerId,
+      pointerType: 'touch',
+      bubbles: true,
+    })
+    onLongPress(ev, p.i)
+  }
+
+  function armTouch(p = press) {
+    if (!p || p.armed) return
+    clearTimeout(p.pressTimer)
+    p.pressTimer = undefined
+    p.el.classList.remove('touch-pressing')
+    p.el.classList.add('touch-armed')
+    p.armed = true
+    try {
+      p.el.setPointerCapture(p.pointerId)
+      navigator.vibrate?.(8)
+    } catch {}
+    if (!enabled()) fireLongPress(p)
+  }
+
+  function holdTouchMove(e: TouchEvent) {
+    if (press?.armed && e.cancelable) e.preventDefault()
+  }
+
   function down(e: PointerEvent, i: number) {
-    if (!enabled() || e.button !== 0) return
+    if (e.button !== 0) return
+    if (press) return
     const interactive = (e.target as HTMLElement).closest('button, a, input, select, textarea')
     // A playlist entry is itself an <a>; only inner controls should block dragging.
-    if (interactive && interactive !== e.currentTarget) return
+    if (interactive && interactive !== e.currentTarget && interactive.tagName !== 'A') return
+    if (e.pointerType !== 'touch' && !enabled()) return
+    if (e.pointerType === 'touch' && !onLongPress && !enabled()) return
     const el = e.currentTarget as HTMLElement
     const parent = el.parentElement
     if (!parent) return
     const rect = el.getBoundingClientRect()
-    press = { x: e.clientX, y: e.clientY, i, el, rect, parent }
+    press = {
+      x: e.clientX,
+      y: e.clientY,
+      i,
+      pointerId: e.pointerId,
+      el,
+      rect,
+      parent,
+      armed: false,
+      menuOpened: false,
+    }
     grabDx = e.clientX - rect.left
     grabDy = e.clientY - rect.top
     moved = false
     grabbed = false
+    if (e.pointerType === 'touch') {
+      const p = press
+      p.pressTimer = setTimeout(() => {
+        if (press === p && !p.armed) p.el.classList.add('touch-pressing')
+      }, PRESS_FEEDBACK_MS)
+      p.armTimer = setTimeout(() => {
+        if (press === p && !moved) armTouch(p)
+      }, LONG_PRESS_MS)
+    }
     window.addEventListener('pointermove', move, { passive: false })
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', cancel)
+    if (e.pointerType === 'touch') window.addEventListener('touchmove', holdTouchMove, { passive: false })
   }
 
   /** Rows still taking part in the drag (the dragged row is hidden). */
@@ -59,6 +155,7 @@ export function useDragSort(enabled: () => boolean, onMove: (from: number, to: n
 
   function startDrag() {
     const p = press!
+    p.el.classList.remove('touch-pressing', 'touch-armed')
     grabbed = true
     from.value = p.i
     document.body.classList.add('drag-sorting')
@@ -183,7 +280,21 @@ export function useDragSort(enabled: () => boolean, onMove: (from: number, to: n
   }
 
   function move(e: PointerEvent) {
-    if (!press) return
+    if (!press || e.pointerId !== press.pointerId) return
+    const touch = e.pointerType === 'touch'
+    if (touch && !press.armed) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > TOUCH_SLOP) {
+        clearPressVisual(press)
+        cleanup()
+        press = null
+      }
+      return
+    }
+    if (touch && press.menuOpened) {
+      e.preventDefault()
+      return
+    }
+    if (touch && !enabled()) return
     if (!grabbed) {
       if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 5) return
       moved = true
@@ -212,6 +323,7 @@ export function useDragSort(enabled: () => boolean, onMove: (from: number, to: n
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
     window.removeEventListener('pointercancel', cancel)
+    window.removeEventListener('touchmove', holdTouchMove)
     document.body.classList.remove('drag-sorting')
     if (!keepOverlay) {
       ghost?.remove()
@@ -221,11 +333,14 @@ export function useDragSort(enabled: () => boolean, onMove: (from: number, to: n
     placeholder = null
   }
 
-  function up() {
+  function up(e: PointerEvent) {
+    if (press && e.pointerId !== press.pointerId) return
+    const p = press
+    if (p?.armed && !moved && !p.menuOpened) fireLongPress(p)
+    clearPressVisual(p)
     const wasMoved = moved
     const to = slot.value
     const idx = from.value
-    const p = press
     const g = ghost
     const ph = placeholder
     const ghostRect = g?.getBoundingClientRect()
@@ -244,13 +359,7 @@ export function useDragSort(enabled: () => boolean, onMove: (from: number, to: n
     }
     // Swallow the click that follows any real drag — even when the row was
     // dropped back in place. Otherwise that click selects / starts playback.
-    draggedUntil = Date.now() + 400
-    const block = (ev: Event) => {
-      ev.stopPropagation()
-      ev.preventDefault()
-    }
-    window.addEventListener('click', block, { capture: true, once: true })
-    setTimeout(() => window.removeEventListener('click', block, true), 450)
+    blockNextClick()
     // Fly the ghost into the blank slot, then commit the order. Committing
     // before that would snap the card into place.
     const finish = () => {
@@ -268,7 +377,9 @@ export function useDragSort(enabled: () => boolean, onMove: (from: number, to: n
     setTimeout(finish, 205)
   }
 
-  function cancel() {
+  function cancel(e: PointerEvent) {
+    if (press && e.pointerId !== press.pointerId) return
+    clearPressVisual(press)
     cleanup()
     restoreRows()
     press = null

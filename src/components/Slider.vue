@@ -20,6 +20,7 @@ function valueAt(e: PointerEvent): number {
 }
 function down(e: PointerEvent) {
   if (props.max <= 0) return
+  e.preventDefault()
   dragging.value = true
   dragValue.value = valueAt(e)
   emit('input', dragValue.value)
@@ -118,5 +119,8 @@ function up() {
 .light:hover .fill,
 .light.dragging .fill {
   background: #fff;
+}
+.light.dragging .knob {
+  display: block;
 }
 </style>

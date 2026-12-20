@@ -37,7 +37,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 
 <template>
   <Transition name="dlg">
-    <div v-if="ui.prompt" class="overlay" @mousedown.self="close">
+    <div v-if="ui.prompt" class="overlay" @pointerdown.self="close">
       <form class="dialog" role="dialog" aria-modal="true" :aria-label="ui.prompt.title" @submit.prevent="submit">
         <h3>{{ ui.prompt.title }}</h3>
         <input

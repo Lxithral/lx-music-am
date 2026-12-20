@@ -42,9 +42,14 @@ pub struct ScriptMeta {
 
 /// Parses the leading `/* ... */` block like LX `parseScriptInfo`.
 pub fn parse_script_info(script: &str) -> Result<ScriptMeta> {
-    let head = regex::Regex::new(r"^/\*[\s\S]+?\*/")?
-        .find(script.trim_start_matches('\u{feff}'))
-        .ok_or_else(|| anyhow!("无效的自定义源文件：开头缺少 /* @name ... */ 注释"))?;
+    // A few scripts carry a `"use strict";` line or blank lines above the header;
+    // look for the first block comment in the file head instead of requiring it
+    // at offset 0.
+    let src = script.trim_start_matches('\u{feff}').trim_start();
+    let head = regex::Regex::new(r"(?s)/\*.*?\*/")?
+        .find(src)
+        .filter(|m| m.start() < 8192)
+        .ok_or_else(|| anyhow!("无效的自定义源文件：找不到 /* @name ... */ 头注释"))?;
     let line_rx = regex::Regex::new(r"^\s?\*\s?@(\w+)\s(.+)$")?;
     let mut m = ScriptMeta::default();
     for line in head.as_str().lines() {

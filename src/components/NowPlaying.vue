@@ -1,19 +1,20 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { img, nativeLights, platform } from '../lib/api'
+import { img, isTauri, nativeLights, platform } from '../lib/api'
 import { fmtTime } from '../lib/format'
 import { isLiked, toggleLike } from '../stores/library'
-import { current, cycleRepeat, next, player, prev, seek, toggle, toggleShuffle } from '../stores/player'
+import { current, cycleRepeat, next, player, prev, seek, setSleepTimer, sleep, toggle, toggleShuffle } from '../stores/player'
 import { settings } from '../stores/settings'
 import { songMenu } from '../stores/songMenu'
-import { ui } from '../stores/ui'
+import { openChoiceMenu, openMenu, ui } from '../stores/ui'
 import { QUALITY_NAMES, SOURCE_NAMES } from '../lib/types'
 import ArtBackground from './ArtBackground.vue'
 import Cover from './Cover.vue'
 import Icon from './Icon.vue'
 import LyricsView from './LyricsView.vue'
 import QueuePanel from './QueuePanel.vue'
+import Segmented from './Segmented.vue'
 import Slider from './Slider.vue'
 import TrafficLights from './TrafficLights.vue'
 import WindowControls from './WindowControls.vue'
@@ -26,6 +27,97 @@ const cover = computed(() => player.cover || current.value?.meta.picUrl || '')
 const bgSrc = computed(() => (cover.value && current.value ? img(cover.value, current.value.source, 300) : ''))
 const hasLyrics = computed(() => player.lyric.loading || player.lyric.lines.length > 0)
 const showLights = computed(() => !nativeLights && (platform !== 'windows' || settings.windowControls === 'left'))
+const tabOptions = [
+  { value: 'lyrics' as const, label: '歌词', icon: 'lyrics' },
+  { value: 'queue' as const, label: '待播歌单', icon: 'queue' },
+]
+const speedOptions = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(value => ({ value, label: `${value}×` }))
+const timerOptions = [
+  { value: 0, label: '关闭定时停止' },
+  { value: 15, label: '15 分钟后停止' },
+  { value: 30, label: '30 分钟后停止' },
+  { value: 60, label: '60 分钟后停止' },
+  { value: 90, label: '90 分钟后停止' },
+]
+const timerTitle = computed(() => (sleep.minutes ? `定时停止：${sleep.minutes} 分钟后` : '定时停止'))
+const fullscreen = ref(false)
+let unlistenResize: (() => void) | undefined
+
+function pickRate(e: MouseEvent) {
+  openChoiceMenu(e, speedOptions, settings.playbackRate, value => (settings.playbackRate = value))
+}
+function pickTimer(e: MouseEvent) {
+  const anchor = e.currentTarget instanceof Element ? e.currentTarget : null
+  openMenu(
+    e,
+    [
+      ...timerOptions.map(option => ({
+        label: option.label,
+        checked: sleep.minutes === option.value,
+        defer: true,
+        action: () => setSleepTimer(option.value),
+      })),
+      { divider: true, label: '' },
+      {
+        label: '播完当前歌曲后停止',
+        checked: settings.stopAfterCurrent,
+        defer: true,
+        action: () => (settings.stopAfterCurrent = !settings.stopAfterCurrent),
+      },
+    ],
+    { anchor },
+  )
+}
+
+async function win() {
+  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  return getCurrentWindow()
+}
+async function refreshFullscreen() {
+  if (!isTauri) return
+  try {
+    fullscreen.value = await (await win()).isFullscreen()
+  } catch {
+    /* window unavailable */
+  }
+}
+async function toggleFullscreen() {
+  if (!isTauri) return
+  try {
+    const w = await win()
+    const next = !(await w.isFullscreen())
+    await w.setFullscreen(next)
+    fullscreen.value = next
+  } catch (err) {
+    console.warn('fullscreen', err)
+  }
+}
+async function exitFullscreen() {
+  if (!isTauri) return
+  try {
+    const w = await win()
+    if (await w.isFullscreen()) await w.setFullscreen(false)
+    fullscreen.value = false
+  } catch {
+    /* window unavailable */
+  }
+}
+watch(
+  () => ui.nowPlaying,
+  open => {
+    if (open) void refreshFullscreen()
+    else if (fullscreen.value) void exitFullscreen()
+  },
+)
+onMounted(async () => {
+  if (!isTauri) return
+  try {
+    unlistenResize = await (await win()).onResized(() => void refreshFullscreen())
+  } catch {
+    /* window unavailable */
+  }
+})
+onBeforeUnmount(() => unlistenResize?.())
 
 function searchArtist() {
   if (!current.value) return
@@ -41,11 +133,13 @@ function searchArtist() {
       <div class="top" :class="{ 'native-lights': nativeLights, win: platform === 'windows' }" data-tauri-drag-region>
         <TrafficLights v-if="showLights" class="lights" />
         <button class="round" title="收起" @click="ui.nowPlaying = false"><Icon name="chevronDown" :size="18" :stroke="2.2" /></button>
+        <button class="round" :title="fullscreen ? '退出全屏' : '全屏'" :aria-label="fullscreen ? '退出全屏' : '全屏'" @click="toggleFullscreen">
+          <Icon :name="fullscreen ? 'fullscreenExit' : 'fullscreen'" :size="16" :stroke="1.9" />
+        </button>
         <div class="spacer" data-tauri-drag-region />
-        <div class="tabs">
-          <button :class="{ on: tab === 'lyrics' }" @click="tab = 'lyrics'"><Icon name="lyrics" :size="16" /> 歌词</button>
-          <button :class="{ on: tab === 'queue' }" @click="tab = 'queue'"><Icon name="queue" :size="16" /> 待播清单</button>
-        </div>
+        <button class="round text" :class="{ on: settings.playbackRate !== 1 }" title="播放倍速" @click="pickRate">{{ settings.playbackRate }}×</button>
+        <button class="round" :class="{ on: sleep.minutes > 0 }" :title="timerTitle" @click="pickTimer"><Icon name="clock" :size="16" /></button>
+        <div class="tabs"><Segmented v-model="tab" :options="tabOptions" light /></div>
         <WindowControls v-if="platform === 'windows' && settings.windowControls !== 'left'" light class="wc" />
       </div>
 
@@ -62,7 +156,7 @@ function searchArtist() {
             <button class="round small" :class="{ liked: isLiked(current) }" title="喜欢" @click="toggleLike(current)">
               <Icon :name="isLiked(current) ? 'heartFill' : 'heart'" :size="16" />
             </button>
-            <button class="round small" title="更多" @click="songMenu($event, [current], { router })">
+            <button class="round small" title="更多" @click="songMenu($event, [current], { router, nowPlaying: true })">
               <Icon name="ellipsis" :size="18" />
             </button>
           </div>
@@ -102,11 +196,18 @@ function searchArtist() {
           <div v-if="player.error" class="err">{{ player.error }}</div>
         </section>
         <section class="right">
-          <LyricsView v-if="tab === 'lyrics'" light />
-          <QueuePanel v-else light />
+          <Transition name="panel-swap" mode="out-in">
+            <LyricsView v-if="tab === 'lyrics'" light />
+            <QueuePanel v-else light />
+          </Transition>
         </section>
       </div>
-      <div v-else class="nothing">没有在播放的歌曲</div>
+      <div v-else class="nothing">
+        <p>没有在播放的歌曲</p>
+        <button class="round" @click="ui.nowPlaying = false">
+          <Icon name="chevronDown" :size="18" :stroke="2.2" /> 返回
+        </button>
+      </div>
     </div>
   </Transition>
 </template>
@@ -131,6 +232,23 @@ function searchArtist() {
   align-items: center;
   gap: 14px;
   padding: 0 18px;
+}
+/* Empty playback page: readable on top of the artwork instead of inheriting the
+   animated background's own colours. */
+.nothing {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 15px;
+}
+.nothing button {
+  color: rgba(255, 255, 255, 0.9);
 }
 .lights {
   margin-right: 4px;
@@ -169,26 +287,20 @@ function searchArtist() {
   color: #fff;
   background: rgba(255, 255, 255, 0.28);
 }
+.round.text {
+  width: auto;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.round.on {
+  background: rgba(255, 255, 255, 0.28);
+}
 .tabs {
   display: flex;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.16);
-}
-.tabs button {
-  display: flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 7px;
-  color: rgba(255, 255, 255, 0.75);
-  font-weight: 600;
-}
-.tabs button.on {
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
 }
 .body {
   position: relative;
@@ -361,4 +473,5 @@ function searchArtist() {
     display: none;
   }
 }
+
 </style>

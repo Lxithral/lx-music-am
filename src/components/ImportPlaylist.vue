@@ -41,7 +41,7 @@ async function run() {
     })
     if (my !== seq) return
     if (!r.songs.length) throw new Error('这个歌单里没有歌')
-    const l = createPlaylist(r.name, r.songs)
+    const l = createPlaylist(r.name, r.songs, { source: source.value, id: link.value })
     toast(`已导入「${l.name}」，共 ${l.list.length} 首`)
     close()
     void router.push(`/library/list/${l.id}`)
@@ -84,7 +84,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 
 <template>
   <Transition name="dlg">
-    <div v-if="ui.importList" class="overlay" @mousedown.self="close">
+    <div v-if="ui.importList" class="overlay" @pointerdown.self="close">
       <div class="dialog" role="dialog" aria-modal="true" aria-label="导入歌单">
         <h2>导入歌单</h2>
         <p class="hint">粘贴网易云、QQ音乐、酷我、咪咕或酷狗的歌单链接（或 App 里「分享」复制的整段文字），会存成你的歌单。</p>

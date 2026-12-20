@@ -8,8 +8,11 @@ import { settings } from './settings'
 import { addRecent } from './library'
 import { toast } from './ui'
 
-const audio = new Audio()
+export const audio = new Audio()
 audio.preload = 'auto'
+// The effects chain taps this element through Web Audio, which only receives
+// samples from CORS-enabled responses (including our local audio server).
+audio.crossOrigin = 'anonymous'
 
 export const player = reactive({
   queue: [] as MusicInfo[],
@@ -36,6 +39,23 @@ export function now(): number {
   // Before the stream is loaded (e.g. a restored queue), follow the saved position.
   if (!audio.src || audio.readyState === 0) return player.time
   return audio.currentTime || 0
+}
+
+export const sleep = reactive({ minutes: 0, endsAt: 0 })
+let sleepHandle: ReturnType<typeof setTimeout> | undefined
+
+export function setSleepTimer(minutes: number) {
+  clearTimeout(sleepHandle)
+  sleep.minutes = minutes > 0 ? minutes : 0
+  sleep.endsAt = sleep.minutes ? Date.now() + sleep.minutes * 60_000 : 0
+  if (!sleep.minutes) return
+  sleepHandle = setTimeout(() => {
+    sleep.minutes = 0
+    sleep.endsAt = 0
+    audio.pause()
+    toast('定时停止播放时间到了')
+  }, sleep.minutes * 60_000)
+  toast(`将在 ${sleep.minutes} 分钟后停止播放`)
 }
 
 let loadSeq = 0
@@ -85,7 +105,81 @@ const history: number[] = []
 audio.volume = settings.volume
 watch(() => settings.volume, v => (audio.volume = Math.min(1, Math.max(0, v))))
 
-audio.addEventListener('timeupdate', () => (player.time = audio.currentTime))
+function applyPlaybackRate() {
+  const rate = Math.min(2, Math.max(0.5, settings.playbackRate || 1))
+  audio.playbackRate = rate
+  audio.defaultPlaybackRate = rate
+  const legacy = audio as HTMLAudioElement & { webkitPreservesPitch?: boolean; mozPreservesPitch?: boolean }
+  audio.preservesPitch = settings.preservesPitch
+  legacy.webkitPreservesPitch = settings.preservesPitch
+  legacy.mozPreservesPitch = settings.preservesPitch
+}
+applyPlaybackRate()
+watch(() => [settings.playbackRate, settings.preservesPitch], applyPlaybackRate)
+
+/* ---- output device ---- */
+type SinkAudio = HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }
+let sinkApplied = ''
+export async function applySink() {
+  const sink = audio as SinkAudio
+  if (!sink.setSinkId) return
+  const id = settings.audioOutput || 'default'
+  if (sinkApplied === id) return
+  try {
+    await sink.setSinkId(id === 'default' ? '' : id)
+    sinkApplied = id
+  } catch {
+    // The remembered device disappeared: go back to the system default.
+    try {
+      await sink.setSinkId('')
+      sinkApplied = 'default'
+    } catch {
+      /* nothing to do */
+    }
+  }
+}
+watch(() => settings.audioOutput, () => void applySink())
+void applySink()
+
+if (navigator.mediaDevices?.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', () => {
+    if (settings.pauseOnDeviceChange && !audio.paused) {
+      audio.pause()
+      toast('音频输出设备发生变化，已暂停播放')
+    }
+    void applySink()
+  })
+}
+
+/* ---- Windows taskbar progress ---- */
+let lastTaskbar = 0
+async function taskbarProgress(state: 'normal' | 'paused' | 'none' = 'normal') {
+  if (!isTauri) return
+  try {
+    const { getCurrentWindow, ProgressBarStatus } = await import('@tauri-apps/api/window')
+    const win = getCurrentWindow()
+    if (!settings.taskbarProgress || !current.value || state === 'none') {
+      await win.setProgressBar({ status: ProgressBarStatus.None })
+      return
+    }
+    const d = audio.duration
+    if (!Number.isFinite(d) || d <= 0) return
+    const status = state === 'paused' ? ProgressBarStatus.Paused : ProgressBarStatus.Normal
+    await win.setProgressBar({ status, progress: Math.max(0, Math.min(100, (audio.currentTime / d) * 100)) })
+  } catch {
+    /* older Tauri or non-Windows: ignore */
+  }
+}
+watch(() => settings.taskbarProgress, v => { if (!v) void taskbarProgress('none') })
+
+audio.addEventListener('timeupdate', () => {
+  player.time = audio.currentTime
+  const nowMs = Date.now()
+  if (nowMs - lastTaskbar > 1000) {
+    lastTaskbar = nowMs
+    void taskbarProgress(player.playing ? 'normal' : 'paused')
+  }
+})
 audio.addEventListener('durationchange', () => {
   if (Number.isFinite(audio.duration)) player.duration = audio.duration
 })
@@ -103,6 +197,13 @@ audio.addEventListener('pause', () => (player.playing = false))
 audio.addEventListener('waiting', () => (player.loading = true))
 audio.addEventListener('canplay', () => (player.loading = false))
 audio.addEventListener('ended', () => {
+  if (settings.stopAfterCurrent) {
+    settings.stopAfterCurrent = false
+    audio.pause()
+    player.playing = false
+    toast('已在当前歌曲结束后停止')
+    return
+  }
   if (settings.repeat === 'one') {
     audio.currentTime = 0
     void audio.play()
@@ -341,6 +442,7 @@ export function bindTray() {
       if (e.payload === 'play-pause') toggle()
       else if (e.payload === 'next') next()
       else if (e.payload === 'prev') prev()
+      else if (e.payload === 'pause') pauseForClose()
     })
   })
 }
@@ -381,7 +483,6 @@ export function playList(list: MusicInfo[], start = 0) {
 }
 
 export function shufflePlay(list: MusicInfo[]) {
-  settings.shuffle = true
   playList(list, Math.floor(Math.random() * list.length))
 }
 
@@ -408,7 +509,7 @@ export function addToQueue(songs: MusicInfo[]) {
   const fresh = songs.filter(s => !have.has(s.id))
   player.queue.push(...fresh)
   if (player.index < 0 && fresh.length) player.index = 0
-  toast(`已添加 ${fresh.length} 首到待播清单`)
+  toast(`已添加 ${fresh.length} 首到待播歌单`)
 }
 
 export function removeFromQueue(i: number) {
@@ -442,6 +543,13 @@ export function toggle() {
     setPendingSeek(current.value.id, player.time > 1 ? player.time : 0)
     void load(player.index)
   }
+}
+
+/** Closing the main window pauses playback and cancels a load still in flight. */
+export function pauseForClose() {
+  loadSeq++
+  player.loading = false
+  audio.pause()
 }
 
 export function next(auto = false) {
@@ -533,6 +641,7 @@ export async function restoreQueue() {
       setPendingSeek(q.queue[i].id, q.time || 0)
       await load(i, false)
       player.time = q.time || 0
+      if (settings.startupAutoPlay) void load(i, true)
     }
   } catch (e) {
     console.warn('queue', e)

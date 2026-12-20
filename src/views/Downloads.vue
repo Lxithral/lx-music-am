@@ -1,14 +1,30 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { api } from '../lib/api'
 import { QUALITY_NAMES, SOURCE_NAMES } from '../lib/types'
 import type { DownloadTask } from '../lib/types'
 import { activeDownloads, clearDownloads, downloadState, openDownloadFolder, refreshDownloads } from '../stores/download'
+import { playList } from '../stores/player'
 import { toast } from '../stores/ui'
 import Icon from '../components/Icon.vue'
 
 const tasks = computed(() => downloadState.tasks)
 const running = computed(() => activeDownloads())
+
+type TabId = 'all' | 'running' | 'done' | 'error'
+const tab = ref<TabId>('all')
+const tabs: { id: TabId; label: string }[] = [
+  { id: 'all', label: '所有任务' },
+  { id: 'running', label: '正在下载' },
+  { id: 'done', label: '下载完成' },
+  { id: 'error', label: '出错' },
+]
+const shown = computed(() => {
+  if (tab.value === 'all') return tasks.value
+  if (tab.value === 'running') return tasks.value.filter(t => t.state === 'waiting' || t.state === 'running')
+  if (tab.value === 'done') return tasks.value.filter(t => t.state === 'done')
+  return tasks.value.filter(t => t.state === 'error' || t.state === 'skipped')
+})
 
 const stateText: Record<DownloadTask['state'], string> = {
   waiting: '排队中',
@@ -35,6 +51,18 @@ async function reveal(t: DownloadTask) {
     toast(err instanceof Error ? err.message : String(err), 'error', 4000)
   }
 }
+
+/** Plays a finished download through the local library (the files live in a
+ *  local folder, so tags come from the file itself). */
+async function play(t: DownloadTask) {
+  if (!t.path) return
+  try {
+    const song = await api.localSong(t.path)
+    playList([song], 0)
+  } catch (err) {
+    toast(err instanceof Error ? err.message : String(err), 'error', 4000)
+  }
+}
 </script>
 
 <template>
@@ -48,13 +76,19 @@ async function reveal(t: DownloadTask) {
       </div>
     </div>
 
-    <div v-if="!tasks.length" class="empty">
+    <div class="tabs">
+      <button v-for="t in tabs" :key="t.id" class="tab" :class="{ on: tab === t.id }" @click="tab = t.id">
+        {{ t.label }}<span class="n">{{ t.id === 'all' ? tasks.length : t.id === 'running' ? tasks.filter(x => x.state === 'waiting' || x.state === 'running').length : t.id === 'done' ? tasks.filter(x => x.state === 'done').length : tasks.filter(x => x.state === 'error' || x.state === 'skipped').length }}</span>
+      </button>
+    </div>
+
+    <div v-if="!shown.length" class="empty">
       <Icon name="download" :size="34" />
-      <p>还没有下载任务</p>
+      <p>{{ tasks.length ? '这个分类里没有任务' : '还没有下载任务' }}</p>
       <p class="muted">在歌曲右键菜单或歌单里选择「下载」，文件会保存到设置里的下载文件夹。</p>
     </div>
     <div v-else class="list">
-      <div v-for="t in tasks" :key="t.id" class="task" :class="t.state">
+      <div v-for="t in shown" :key="t.id" class="task" :class="t.state">
         <div class="meta">
           <div class="title">
             <span class="name">{{ t.name }}</span>
@@ -69,9 +103,10 @@ async function reveal(t: DownloadTask) {
           <div v-if="t.error" class="error">{{ t.error }}</div>
         </div>
         <div v-if="t.state === 'running'" class="bar"><span :style="{ width: `${percent(t)}%` }" /></div>
-        <button v-if="t.state === 'done' && t.path" class="reveal" title="在文件夹中显示" @click="reveal(t)">
-          <Icon name="folder" :size="15" />
-        </button>
+        <template v-if="t.state === 'done' && t.path">
+          <button class="reveal" title="播放" @click="play(t)"><Icon name="play" :size="15" /></button>
+          <button class="reveal" title="在文件夹中显示" @click="reveal(t)"><Icon name="folder" :size="15" /></button>
+        </template>
       </div>
     </div>
   </div>
@@ -82,15 +117,66 @@ async function reveal(t: DownloadTask) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 12px 16px;
   margin: 0 0 18px;
 }
 .head .page-title {
   margin: 0;
+  white-space: nowrap;
+}
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.tab {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--fill);
+  color: var(--text);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.tab:hover {
+  background: var(--fill-strong);
+}
+.tab.on {
+  background: var(--text);
+  color: var(--bg);
+}
+.tab .n {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--fill-strong);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tab.on .n {
+  background: color-mix(in srgb, var(--bg) 22%, transparent);
+  color: inherit;
 }
 .actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
+  margin-left: auto;
+}
+.actions .pill-btn {
+  flex: none;
+  white-space: nowrap;
 }
 .empty {
   display: flex;
@@ -186,4 +272,5 @@ async function reveal(t: DownloadTask) {
 .reveal:hover {
   background: var(--fill);
 }
+
 </style>

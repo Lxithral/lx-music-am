@@ -19,9 +19,27 @@ const history = computed(() => library.recent.filter(s => s.id !== current.value
 const { from: dragFrom, down: dragDown, wasDragged } = useDragSort(
   () => true,
   (from, to) => moveUpcoming(from, to),
+  (e, ui) => {
+    const up = upcoming.value[ui]
+    if (up) openSongMenuAt(e, up.s)
+  },
+)
+const { down: historyDown, wasDragged: historyDragged } = useDragSort(
+  () => false,
+  () => {},
+  (e, hi) => {
+    const s = history.value[hi]
+    if (s) openSongMenuAt(e, s)
+  },
 )
 function pick(s: Parameters<typeof playSong>[0]) {
   if (!wasDragged()) playSong(s)
+}
+function pickHistory(s: Parameters<typeof playSong>[0], hi: number) {
+  if (!historyDragged()) playSong(s)
+}
+function openSongMenuAt(e: PointerEvent, s: Parameters<typeof playSong>[0]) {
+  songMenu(new MouseEvent('contextmenu', { clientX: e.clientX, clientY: e.clientY }), [s], { router })
 }
 </script>
 
@@ -42,7 +60,7 @@ function pick(s: Parameters<typeof playSong>[0]) {
       <span v-if="upcoming.length > 1" class="hint">拖动歌曲可调整播放顺序</span>
       <button v-if="upcoming.length" class="clear" @click="clearQueue">清除</button>
     </div>
-    <div v-if="!upcoming.length" class="none">待播清单是空的</div>
+    <div v-if="!upcoming.length" class="none">待播歌单是空的</div>
     <div
       v-for="(up, ui) in upcoming"
       :key="up.s.id + up.i"
@@ -64,11 +82,12 @@ function pick(s: Parameters<typeof playSong>[0]) {
     <template v-if="history.length">
       <div class="head">最近播放</div>
       <div
-        v-for="s in history"
+        v-for="(s, hi) in history"
         :key="'h' + s.id"
         class="item past"
         title="点击播放"
-        @click="playSong(s)"
+        @pointerdown="historyDown($event, hi)"
+        @click="pickHistory(s, hi)"
         @contextmenu="songMenu($event, [s], { router })"
       >
         <Cover :src="s.meta.picUrl" :source="s.source" :px="96" :radius="5" class="c" />
@@ -178,4 +197,5 @@ function pick(s: Parameters<typeof playSong>[0]) {
 .rm:hover {
   background: var(--hov);
 }
+
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { isTauri } from './lib/api'
 import { importAudioFiles } from './lib/importer'
 import Sidebar from './components/Sidebar.vue'
@@ -12,14 +12,18 @@ import ContextMenu from './components/ContextMenu.vue'
 import Toasts from './components/Toasts.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import PromptDialog from './components/PromptDialog.vue'
+import SoundEffects from './components/SoundEffects.vue'
 import ImportPlaylist from './components/ImportPlaylist.vue'
 import EditInfo from './components/EditInfo.vue'
 import Icon from './components/Icon.vue'
-import { next, prev, seek, player, toggle } from './stores/player'
-import { settings } from './stores/settings'
 import { ui } from './stores/ui'
+import { settings } from './stores/settings'
+import { installSoftHotkeys, syncGlobalHotkeys } from './lib/hotkeys'
+import { startI18n } from './lib/i18n'
+import { initSoundEffects } from './lib/soundEngine'
 
 const route = useRoute()
+const router = useRouter()
 const content = ref<HTMLElement>()
 const scrollMemo = new Map<string, number>()
 let lastPath = route.fullPath
@@ -27,6 +31,10 @@ const dragActive = ref(false)
 const dropList = ref<string | null>(null)
 let unlistenDrop: (() => void) | null = null
 const sideOpen = computed(() => !!ui.sidePanel && (ui.sidePanel !== 'lyrics' || settings.showLyricPanel))
+const blockNativeMenu = (e: MouseEvent) => {
+  const target = e.target instanceof Element ? e.target : null
+  if (!target?.closest('input, textarea, [contenteditable="true"]')) e.preventDefault()
+}
 
 function dropTargetAt(x: number, y: number): HTMLElement | null {
   const el = document.elementFromPoint(x, y)
@@ -82,30 +90,33 @@ watch(
   },
 )
 
-function typing(e: KeyboardEvent) {
-  const t = e.target as HTMLElement
-  return t.closest('input, textarea, select, [contenteditable]')
-}
 onMounted(() => {
+  startI18n()
+  initSoundEffects()
   void setupDragDrop()
-  window.addEventListener('keydown', e => {
-    if (typing(e)) return
-    const mod = e.ctrlKey || e.metaKey
-    if (e.code === 'Space') {
-      e.preventDefault()
-      toggle()
-    } else if (mod && e.key === 'ArrowRight') next()
-    else if (mod && e.key === 'ArrowLeft') prev()
-    else if (e.key === 'ArrowRight' && ui.nowPlaying) seek(player.time + 5)
-    else if (e.key === 'ArrowLeft' && ui.nowPlaying) seek(player.time - 5)
-    else if (mod && e.key === 'ArrowUp') settings.volume = Math.min(1, settings.volume + 0.1)
-    else if (mod && e.key === 'ArrowDown') settings.volume = Math.max(0, settings.volume - 0.1)
-    else if (e.key === 'Escape' && ui.nowPlaying) ui.nowPlaying = false
-  })
+  installSoftHotkeys()
+  void syncGlobalHotkeys()
+  watch(
+    () => [settings.globalHotkeys, settings.globalHotkeyMap],
+    () => void syncGlobalHotkeys(),
+    { deep: true },
+  )
   window.addEventListener('blur', () => document.documentElement.classList.add('window-blurred'))
   window.addEventListener('focus', () => document.documentElement.classList.remove('window-blurred'))
+  window.addEventListener('contextmenu', blockNativeMenu)
+  // Tauri keeps rendering the webview while the window is minimised or hidden;
+  // flag it so the ambient cover animation can stop instead of burning GPU.
+  const syncHidden = () => document.documentElement.classList.toggle('window-hidden', document.hidden)
+  document.addEventListener('visibilitychange', syncHidden)
+  syncHidden()
+  // Dismiss any focused text field on navigation: on touch-enabled machines the
+  // Windows touch keyboard otherwise stays docked over the freshly opened page.
+  router.afterEach(() => (document.activeElement as HTMLElement | null)?.blur?.())
 })
-onUnmounted(() => unlistenDrop?.())
+onUnmounted(() => {
+  unlistenDrop?.()
+  window.removeEventListener('contextmenu', blockNativeMenu)
+})
 </script>
 
 <template>
@@ -125,13 +136,15 @@ onUnmounted(() => unlistenDrop?.())
           <aside v-if="sideOpen" class="side">
             <div class="side-inner">
               <div class="side-head">
-                <span>{{ ui.sidePanel === 'lyrics' ? '歌词' : '待播清单' }}</span>
+                <span>{{ ui.sidePanel === 'lyrics' ? '歌词' : '待播歌单' }}</span>
                 <button v-if="ui.sidePanel === 'lyrics'" class="expand" title="全屏" @click="ui.nowPlaying = true">
                   <Icon name="maximize" :size="14" />
                 </button>
               </div>
-              <LyricsView v-if="ui.sidePanel === 'lyrics'" compact />
-              <QueuePanel v-else />
+              <Transition name="panel-swap" mode="out-in">
+                <LyricsView v-if="ui.sidePanel === 'lyrics'" compact />
+                <QueuePanel v-else />
+              </Transition>
             </div>
           </aside>
         </Transition>
@@ -142,6 +155,7 @@ onUnmounted(() => unlistenDrop?.())
     <Toasts />
     <ConfirmDialog />
     <PromptDialog />
+    <SoundEffects />
     <ImportPlaylist />
     <EditInfo />
     <Transition name="drop">
@@ -180,6 +194,8 @@ onUnmounted(() => unlistenDrop?.())
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .side {
   width: 320px;
@@ -269,4 +285,5 @@ onUnmounted(() => unlistenDrop?.())
 .drop-leave-to {
   opacity: 0;
 }
+
 </style>

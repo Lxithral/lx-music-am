@@ -6,6 +6,7 @@ import { SOURCE_NAMES } from '../lib/types'
 import { current, player, playList, toggle } from '../stores/player'
 import { isLiked, toggleLike } from '../stores/library'
 import { songMenu } from '../stores/songMenu'
+import { settings } from '../stores/settings'
 import { useDragSort } from '../lib/dragSort'
 import Cover from './Cover.vue'
 import Icon from './Icon.vue'
@@ -31,6 +32,7 @@ const playingId = computed(() => current.value?.id)
 const { from: dragFrom, down: dragDown, wasDragged } = useDragSort(
   () => props.reorderable,
   (from, to) => emit('move', from, to),
+  (e, i) => menu(new MouseEvent('contextmenu', { clientX: e.clientX, clientY: e.clientY }), i),
 )
 
 watch(
@@ -48,6 +50,8 @@ function play(i: number) {
 }
 function click(e: MouseEvent, i: number) {
   if (wasDragged()) return
+  const touch = 'pointerType' in e && (e as PointerEvent).pointerType === 'touch'
+  if ((settings.clickPlay || touch) && !e.shiftKey && !e.ctrlKey && !e.metaKey) return play(i)
   pick(e, i)
 }
 function pick(e: MouseEvent, i: number) {
@@ -75,7 +79,13 @@ function menu(e: MouseEvent, i: number) {
     anchor.value = i
   }
   const picked = props.songs.filter(s => selected.value.includes(s.id))
-  songMenu(e, picked.length ? picked : [props.songs[i]], { router, listId: props.listId })
+  const items = picked.length ? picked : [props.songs[i]]
+  songMenu(e, items, {
+    router,
+    listId: props.listId,
+    index: items.length === 1 ? i : undefined,
+    total: props.songs.length,
+  })
 }
 </script>
 
@@ -357,4 +367,5 @@ function menu(e: MouseEvent, i: number) {
     transform: scaleY(1);
   }
 }
+
 </style>

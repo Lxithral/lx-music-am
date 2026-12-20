@@ -6,10 +6,11 @@ import { api, cached, pickFolder } from '../lib/api'
 import { fetchWholeList } from '../lib/importList'
 import type { MusicInfo, Source } from '../lib/types'
 import { SOURCE_NAMES } from '../lib/types'
-import { addToList, createPlaylist, deletePlaylist, findList, library, moveInList, renamePlaylist } from '../stores/library'
+import { addToList, copyPlaylist, createPlaylist, dedupeList, deletePlaylist, findList, library, moveInList, refreshPlaylist, renamePlaylist, sortList } from '../stores/library'
 import { enqueueDownloads } from '../stores/download'
 import { playList, shufflePlay, addToQueue } from '../stores/player'
 import { confirmDialog, openMenu, toast } from '../stores/ui'
+import type { MenuItem } from '../stores/ui'
 import Cover from '../components/Cover.vue'
 import Icon from '../components/Icon.vue'
 import SongTable from '../components/SongTable.vue'
@@ -39,6 +40,11 @@ const local = computed(() => {
   return null
 })
 const songs = computed(() => (local.value ? local.value.list : online.value.list))
+const editable = computed(() => {
+  if (props.kind === 'liked') return library.liked
+  if (props.kind === 'list' && props.id) return findList(props.id) ?? null
+  return null
+})
 const title = computed(() => (local.value ? local.value.name : online.value.name))
 const art = computed(() => {
   if (!local.value) return online.value.img || songs.value.find(s => s.meta.picUrl)?.meta.picUrl || ''
@@ -169,16 +175,68 @@ function finishRename() {
   if (props.id) renamePlaylist(props.id, newName.value)
   renaming.value = false
 }
+async function refreshSavedList() {
+  const l = editable.value
+  if (!l?.origin) return
+  try {
+    toast(`正在更新「${l.name}」…`)
+    const added = await refreshPlaylist(l.id)
+    toast(added ? `歌单「${l.name}」已更新，新增 ${added} 首` : `歌单「${l.name}」已是最新`)
+  } catch (e) {
+    toast(`更新失败：${e instanceof Error ? e.message : String(e)}`, 'error', 4000)
+  }
+}
 function more(e: MouseEvent) {
-  const items = [
-    { label: '全部添加到待播清单', action: () => addToQueue(songs.value) },
+  const items: MenuItem[] = [
+    { label: '全部添加到待播歌单', action: () => addToQueue(songs.value) },
     { label: '下载全部歌曲', action: () => void downloadAll() },
   ]
   if (local.value && !(props.kind === 'recent')) {
     items.push({ label: '导入音乐文件夹到这里', action: () => void importFolder() })
   }
+  const list = editable.value
+  if (list) {
+    items.push({ divider: true, label: '' })
+    items.push({
+      label: '排序',
+      children: [
+        { label: '按歌名', action: () => sortList(list.id, 'name') },
+        { label: '按歌手', action: () => sortList(list.id, 'singer') },
+        { label: '按专辑', action: () => sortList(list.id, 'album') },
+        { label: '按时长', action: () => sortList(list.id, 'duration') },
+        { label: '按来源', action: () => sortList(list.id, 'source') },
+        { label: '随机打乱', action: () => sortList(list.id, 'random') },
+      ],
+    })
+    items.push({
+      label: '删除重复歌曲',
+      action: () => {
+        const removed = dedupeList(list.id)
+        toast(removed ? `已移除 ${removed} 首重复歌曲` : '没有重复歌曲')
+      },
+    })
+  }
+  if (list?.origin) items.push({ label: '更新歌单', action: () => void refreshSavedList() })
   if (props.kind === 'list') {
+    items.push({
+      label: '复制歌单',
+      action: () => {
+        if (!props.id) return
+        const copy = copyPlaylist(props.id)
+        if (copy) toast(`已复制为「${copy.name}」`)
+      },
+    })
     items.push({ label: '重命名歌单', action: () => void startRename() })
+    items.push({
+      label: '清空播放列表',
+      danger: true,
+      action: async () => {
+        if (!props.id || !(await confirmDialog(`清空「${title.value}」里的歌曲？`, { okLabel: '清空', danger: true }))) return
+        const l = findList(props.id)
+        if (l) l.list = []
+        toast(`已清空「${title.value}」`)
+      },
+    })
     items.push({
       label: '删除歌单',
       action: async () => {
@@ -189,7 +247,7 @@ function more(e: MouseEvent) {
     })
   }
   if (props.kind === 'recent') items.push({ label: '清空最近播放', action: () => (library.recent = []) })
-  openMenu(e, items)
+  openMenu(e, items, { anchor: e.currentTarget instanceof Element ? e.currentTarget : null })
 }
 
 async function downloadAll() {
@@ -382,9 +440,12 @@ onBeforeUnmount(() => io?.disconnect())
   -webkit-box-orient: vertical;
   overflow: hidden;
   white-space: pre-line;
+  max-height: 3em;
+  transition: max-height 0.4s var(--ease-spring);
 }
 .desc.open {
   -webkit-line-clamp: unset;
+  max-height: 40em;
 }
 .btns {
   display: flex;

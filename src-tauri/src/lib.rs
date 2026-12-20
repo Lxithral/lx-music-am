@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::http::{header, Response, StatusCode};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 
 struct AppFlags {
@@ -231,8 +231,8 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 
-/// Closing only hides the window: music keeps playing, the app stays in the
-/// Dock (clicking it brings the window back) and in the menu bar / tray.
+/// Closing hides the window; playback is paused beforehand by the front end.
+/// The app stays in the Dock / tray, and clicking the tray icon shows it again.
 fn hide_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
@@ -281,7 +281,13 @@ pub fn run() {
     init_windows_identity("洛雪音乐 AM", "app.lxmusicam.desktop");
 
     tauri::Builder::default()
+        // A second launch focuses the running window instead of starting a new
+        // process (and a second tray icon).
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_main(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         // lximg://localhost/?u=<cover url>[&s=<source>&px=<size>]  — covers through the Rust cache, with CORS so
         // the UI can sample colours from them.
         .register_asynchronous_uri_scheme_protocol("lxaudio", |ctx, request, responder| {
@@ -303,13 +309,17 @@ pub fn run() {
                             .status(StatusCode::from_u16(body.status).unwrap_or(StatusCode::OK))
                             .header(header::CONTENT_TYPE, body.mime.as_str())
                             .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                             .header(header::CONTENT_LENGTH, cl);
                         if body.status == 206 {
                             b = b.header(header::CONTENT_RANGE, format!("bytes {}-{}/{}", body.start, body.end, body.total));
                         }
                         b.body(body.bytes)
                     }
-                    _ => Response::builder().status(StatusCode::NOT_FOUND).body(Vec::new()),
+                    _ => Response::builder()
+                        .status(StatusCode::NOT_FOUND)
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                        .body(Vec::new()),
                 };
                 responder.respond(resp.unwrap_or_else(|_| Response::builder().status(StatusCode::INTERNAL_SERVER_ERROR).body(Vec::new()).expect("resp")));
             });
@@ -362,7 +372,18 @@ pub fn run() {
             let mut tray = TrayIconBuilder::with_id("menu-bar")
                 .menu(&menu)
                 .tooltip("洛雪音乐 AM")
-                .show_menu_on_left_click(true)
+                .show_menu_on_left_click(false)
+                .show_menu_on_right_click(true)
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main(tray.app_handle());
+                    }
+                })
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show_main(app),
                     "play" => {
@@ -397,8 +418,10 @@ pub fn run() {
                 if let Some(svc) = window.app_handle().try_state::<Arc<Service>>() {
                     save_window_state(svc.inner().as_ref(), window);
                 }
+                let app = window.app_handle();
+                let _ = app.emit("tray", "pause");
                 api.prevent_close();
-                hide_main(&window.app_handle());
+                hide_main(app);
             }
         })
         .invoke_handler(tauri::generate_handler![call, open_url])

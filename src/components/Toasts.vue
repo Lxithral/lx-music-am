@@ -41,9 +41,15 @@ import { ui } from '../stores/ui'
 .t-leave-active {
   transition: all 0.35s var(--ease-spring);
 }
-.t-enter-from,
-.t-leave-to {
+.t-enter-from {
   opacity: 0;
   transform: translateY(12px) scale(0.96);
+}
+.t-leave-to {
+  opacity: 0;
+  transform: translateY(-10px) scale(0.96);
+}
+.t-move {
+  transition: transform 0.35s var(--ease-spring);
 }
 </style>

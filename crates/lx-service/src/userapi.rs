@@ -4,7 +4,7 @@
 //! as a fallback pool that `Service::music_url` turns to when it fails.
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use lx_core::{anyhow, bail, MusicInfo, Result};
+use lx_core::{anyhow, MusicInfo, Result};
 use lx_userapi::{parse_script_info, InitInfo, LogLine, ScriptMeta, UpdateAlert, UserApiRuntime};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -276,7 +276,13 @@ impl UserApis {
         let stored = deflate(script);
         let mut list = self.list.lock().unwrap();
         if let Some(dup) = list.iter().find(|a| a.script == stored) {
-            bail!("导入失败，脚本内容与已有的源「{}」相同", dup.meta.name);
+            // Re-importing the same script is not an error: hand back the source
+            // that is already installed (and the caller will switch to it).
+            return Ok(UserApiInfo {
+                id: dup.id.clone(),
+                meta: dup.meta.clone(),
+                script: String::new(),
+            });
         }
         let id = format!("user_api_{}_{}", lx_core::util::now_ms() % 1000, lx_core::util::now_ms());
         let info = UserApiInfo { id, meta, script: stored };

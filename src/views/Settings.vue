@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, isWebUrl, openExternal, pickFolder } from '../lib/api'
 import type { Quality, Source } from '../lib/types'
 import { QUALITY_NAMES, SOURCES, SOURCE_NAMES } from '../lib/types'
-import { settings } from '../stores/settings'
+import { applyTheme, DEFAULT_ACCENT, settings } from '../stores/settings'
+import { library } from '../stores/library'
+import { setSleepTimer, sleep } from '../stores/player'
 import { refreshUserApi, userApiLabel, userApiState } from '../stores/userapi'
-import { confirmDialog, openMenu, toast } from '../stores/ui'
+import { confirmDialog, openChoiceMenu, openMenu, toast } from '../stores/ui'
+import { accelFromEvent, GLOBAL_ACTIONS, SOFT_ACTIONS, syncGlobalHotkeys } from '../lib/hotkeys'
 import Icon from '../components/Icon.vue'
 import Segmented from '../components/Segmented.vue'
 
@@ -15,6 +18,8 @@ const busy = ref(false)
 const cacheInfo = ref({ bytes: 0, count: 0, label: '0B' })
 const fileInput = ref<HTMLInputElement>()
 const showLogs = ref(false)
+const showBackup = ref(false)
+const backupText = ref('')
 const defaultDir = ref('')
 const pane = ref<HTMLElement>()
 const st = computed(() => userApiState.status)
@@ -38,11 +43,50 @@ const themeOpts = [
   { value: 'light' as const, label: '浅色' },
   { value: 'dark' as const, label: '深色' },
 ]
+const langOpts: { value: 'zh-CN' | 'en'; label: string }[] = [
+  { value: 'zh-CN', label: '简体中文' },
+  { value: 'en', label: 'English' },
+]
+async function setLanguage(v: 'zh-CN' | 'en') {
+  if (settings.language === v) return
+  settings.language = v
+  // The store saves with a 400ms debounce; reloading right away would read the
+  // old language back from disk and the switch would look like it did nothing.
+  try {
+    await api.storeSet('settings', settings)
+  } catch (e) {
+    console.warn('settings', e)
+  }
+  location.reload()
+}
 const windowOpts: { value: 'right' | 'left'; label: string }[] = [
   { value: 'right', label: '右侧' },
   { value: 'left', label: '左侧 macOS' },
 ]
 const qualities: Quality[] = ['128k', '320k', 'flac', 'flac24bit']
+const rateOpts = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(value => ({ value, label: `${value}×` }))
+const lyricSizeOpts = [
+  { value: 1, label: '标准' },
+  { value: 1.15, label: '大' },
+  { value: 1.3, label: '很大' },
+]
+const timerOpts = [
+  { value: 0, label: '关闭定时停止' },
+  { value: 15, label: '15 分钟后停止' },
+  { value: 30, label: '30 分钟后停止' },
+  { value: 60, label: '60 分钟后停止' },
+  { value: 90, label: '90 分钟后停止' },
+]
+const accents = [
+  { name: '经典红', color: '#fa2d48' },
+  { name: '海洋蓝', color: '#0a84ff' },
+  { name: '森林绿', color: '#30d158' },
+  { name: '落日橙', color: '#ff9f0a' },
+  { name: '樱花粉', color: '#ff375f' },
+  { name: '暮光紫', color: '#bf5af2' },
+]
+const sleepLabel = computed(() => (sleep.minutes ? `${sleep.minutes} 分钟后停止` : '关闭'))
+const offsetLabel = computed(() => `${settings.lyricOffset > 0 ? '+' : ''}${settings.lyricOffset.toFixed(1)} 秒`)
 const fileNames = [
   { value: 'name-singer' as const, label: '歌名 - 歌手' },
   { value: 'singer-name' as const, label: '歌手 - 歌名' },
@@ -50,16 +94,100 @@ const fileNames = [
 ]
 const parallelOpts = [1, 2, 3, 4, 5, 6]
 
-/** Native selects are replaced by the app's right-click menu, so every option
- *  list shares the same popup look and keyboard-less interaction. */
-function pick<T>(e: MouseEvent, opts: { label: string; value: T }[], current: T, set: (v: T) => void) {
-  openMenu(
-    e,
-    opts.map(o => ({ label: o.label, checked: o.value === current, action: () => set(o.value) })),
-  )
+/** Changing the parallel count asks for confirmation above 3, like LX Music. */
+async function setParallel(n: number) {
+  if (n > 3) {
+    const ok = await confirmDialog('过大的同时下载数量可能会导致你的 IP 被自定义源封禁，是否确认修改？', { okLabel: '是的' })
+    if (!ok) return
+  }
+  settings.downloadParallel = n
 }
 
-type Tab = 'source' | 'play' | 'download' | 'look' | 'ui' | 'about'
+const audioOutputs = ref<{ id: string; label: string }[]>([{ id: '', label: 'Default' }])
+async function loadOutputs() {
+  try {
+    const list = await navigator.mediaDevices.enumerateDevices()
+    const outs = list.filter(d => d.kind === 'audiooutput')
+    audioOutputs.value = [
+      { id: '', label: 'Default' },
+      ...outs.map((d, i) => ({ id: d.deviceId, label: d.label || `输出设备 ${i + 1}` })),
+    ]
+  } catch {
+    audioOutputs.value = [{ id: '', label: 'Default' }]
+  }
+}
+
+/* ---- hotkey capture ---- */
+const capturing = ref('')
+function record(scope: 'soft' | 'global', action: string) {
+  capturing.value = `${scope}:${action}`
+}
+function accelOf(scope: 'soft' | 'global', action: string): string {
+  return (scope === 'soft' ? settings.softHotkeys[action] : settings.globalHotkeyMap[action]) || ''
+}
+function onCaptureKey(e: KeyboardEvent) {
+  if (!capturing.value) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.key === 'Escape') {
+    capturing.value = ''
+    return
+  }
+  const [scope, action] = capturing.value.split(':') as ['soft' | 'global', string]
+  if (e.key === 'Backspace' || e.key === 'Delete') {
+    if (scope === 'soft') settings.softHotkeys[action] = ''
+    else settings.globalHotkeyMap[action] = ''
+    capturing.value = ''
+    return
+  }
+  const accel = accelFromEvent(e)
+  if (!accel) return
+  if (scope === 'soft') settings.softHotkeys[action] = accel
+  else {
+    settings.globalHotkeyMap[action] = accel
+    void syncGlobalHotkeys()
+  }
+  capturing.value = ''
+}
+
+/** Native selects are replaced by the app's popup menu, so every option list
+ *  shares the same look and grows out of the control that was clicked. */
+function pick<T>(e: MouseEvent, opts: { label: string; value: T }[], current: T, set: (v: T) => void) {
+  openChoiceMenu(e, opts, current, set)
+}
+function pickTimer(e: MouseEvent) {
+  const anchor = e.currentTarget instanceof Element ? e.currentTarget : null
+  openMenu(
+    e,
+    [
+      ...timerOpts.map(option => ({
+        label: option.label,
+        checked: sleep.minutes === option.value,
+        defer: true,
+        action: () => setSleepTimer(option.value),
+      })),
+      { divider: true, label: '' },
+      {
+        label: '播完当前歌曲后停止',
+        checked: settings.stopAfterCurrent,
+        defer: true,
+        action: () => (settings.stopAfterCurrent = !settings.stopAfterCurrent),
+      },
+    ],
+    { anchor },
+  )
+}
+function setAccent(color: string) {
+  settings.accent = /^#[\da-f]{6}$/i.test(color) ? color : DEFAULT_ACCENT
+}
+function setAccentFrom(e: Event) {
+  setAccent((e.target as HTMLInputElement).value)
+}
+function setOffsetFrom(e: Event) {
+  settings.lyricOffset = Number((e.target as HTMLInputElement).value) || 0
+}
+
+type Tab = 'source' | 'play' | 'download' | 'look' | 'ui' | 'shortcut' | 'about'
 const tab = ref<Tab>('source')
 const cats: { id: Tab; label: string }[] = [
   { id: 'source', label: '自定义源' },
@@ -67,6 +195,7 @@ const cats: { id: Tab; label: string }[] = [
   { id: 'download', label: '下载' },
   { id: 'look', label: '外观' },
   { id: 'ui', label: '界面' },
+  { id: 'shortcut', label: '快捷键' },
   { id: 'about', label: '关于' },
 ]
 watch(tab, () => pane.value?.scrollTo({ top: 0 }))
@@ -154,11 +283,64 @@ async function clearCache() {
   await refreshCache()
   toast('已清除音频缓存')
 }
+
+function backupJSON() {
+  return JSON.stringify({ app: 'lx-music-am', version: 1, exportedAt: Date.now(), settings, library }, null, 2)
+}
+function openBackup() {
+  showBackup.value = !showBackup.value
+  if (showBackup.value) backupText.value = backupJSON()
+}
+async function copyBackup() {
+  backupText.value = backupJSON()
+  try {
+    await navigator.clipboard.writeText(backupText.value)
+    toast('已生成并复制备份')
+  } catch {
+    toast('已生成备份文本，请手动复制')
+  }
+}
+async function restoreBackup() {
+  let data: any
+  try {
+    data = JSON.parse(backupText.value)
+  } catch {
+    toast('备份文本不是有效的 JSON', 'error', 3600)
+    return
+  }
+  if (!data || typeof data !== 'object' || !data.settings || typeof data.settings !== 'object') {
+    toast('备份文本里没有设置数据', 'error', 3600)
+    return
+  }
+  if (!(await confirmDialog('用这份备份覆盖当前设置和歌单？', { okLabel: '恢复', danger: true }))) return
+  Object.assign(settings, data.settings)
+  const lib = data.library
+  if (lib && typeof lib === 'object') {
+    if (lib.liked && Array.isArray(lib.liked.list)) {
+      library.liked = {
+        id: 'love',
+        name: lib.liked.name || '我喜欢的音乐',
+        createdAt: lib.liked.createdAt || Date.now(),
+        list: lib.liked.list,
+      }
+    }
+    if (Array.isArray(lib.playlists)) {
+      library.playlists = lib.playlists.filter((l: any) => l && typeof l.id === 'string' && typeof l.name === 'string' && Array.isArray(l.list))
+    }
+    if (Array.isArray(lib.recent)) library.recent = lib.recent
+  }
+  applyTheme()
+  toast('已从备份恢复设置与歌单')
+  showBackup.value = false
+}
 onMounted(() => {
+  window.addEventListener('keydown', onCaptureKey, true)
+  void loadOutputs()
   void refreshUserApi()
   void refreshCache()
   void api.downloadDefaultDir().then(d => (defaultDir.value = d)).catch(() => {})
 })
+onBeforeUnmount(() => window.removeEventListener('keydown', onCaptureKey, true))
 </script>
 
 <template>
@@ -234,8 +416,46 @@ onMounted(() => {
         </button>
       </div>
       <div class="row">
+        <span class="label">播放倍速</span>
+        <button class="select" @click="pick($event, rateOpts, settings.playbackRate, v => (settings.playbackRate = v))">
+          {{ settings.playbackRate }}×<Icon name="chevronDown" :size="12" :stroke="2" />
+        </button>
+      </div>
+      <div class="row">
+        <span class="label">变速不变调</span>
+        <input v-model="settings.preservesPitch" type="checkbox" class="switch" />
+      </div>
+      <div class="row">
         <span class="label">播放出错时自动播放下一首</span>
         <input v-model="settings.autoSkip" type="checkbox" class="switch" />
+      </div>
+      <div class="row">
+        <span class="label">单击歌曲直接播放</span>
+        <input v-model="settings.clickPlay" type="checkbox" class="switch" />
+      </div>
+      <div class="row">
+        <span class="label">启动时自动播放上次的歌</span>
+        <input v-model="settings.startupAutoPlay" type="checkbox" class="switch" />
+      </div>
+      <div class="row">
+        <span class="label">定时停止</span>
+        <button class="select" @click="pickTimer">
+          {{ sleepLabel }}<Icon name="chevronDown" :size="12" :stroke="2" />
+        </button>
+      </div>
+      <div class="row">
+        <span class="label">在任务栏上显示当前歌曲播放进度</span>
+        <input v-model="settings.taskbarProgress" type="checkbox" class="switch" />
+      </div>
+      <div class="row">
+        <span class="label">音频输出</span>
+        <button class="select" @click="pick($event, audioOutputs.map(d => ({ label: d.label, value: d.id })), settings.audioOutput, v => (settings.audioOutput = v))">
+          {{ audioOutputs.find(d => d.id === settings.audioOutput)?.label || 'Default' }}<Icon name="chevronDown" :size="12" :stroke="2" />
+        </button>
+      </div>
+      <div class="row">
+        <span class="label">当前的声音输出设备被改变时暂停播放</span>
+        <input v-model="settings.pauseOnDeviceChange" type="checkbox" class="switch" />
       </div>
       <div class="row">
         <span class="label">主页、排行榜和歌单的默认平台</span>
@@ -247,6 +467,17 @@ onMounted(() => {
         <span class="label">音频缓存<span class="muted"> · 听过的歌下次走本地，最多约 2 GB</span></span>
         <span class="muted">{{ cacheInfo.count ? `${cacheInfo.label} · ${cacheInfo.count} 首` : '空' }}</span>
         <button class="pill-btn small ghost" :disabled="!cacheInfo.count" @click="clearCache">清除</button>
+      </div>
+      <div class="row">
+        <span class="label">备份与恢复<span class="muted"> · 包含设置、歌单与最近播放</span></span>
+        <button class="pill-btn small ghost" @click="openBackup">{{ showBackup ? '收起' : '打开' }}</button>
+      </div>
+      <div v-if="showBackup" class="backup">
+        <textarea v-model="backupText" rows="6" spellcheck="false" placeholder="这里会显示备份文本；也可以粘贴以前的备份后点「从文本恢复」" />
+        <div class="backup-actions">
+          <button class="pill-btn small" @click="copyBackup">生成并复制</button>
+          <button class="pill-btn small ghost" @click="restoreBackup">从文本恢复</button>
+        </div>
       </div>
     </div>
 
@@ -275,7 +506,7 @@ onMounted(() => {
       </div>
       <div class="row">
         <span class="label">同时下载<span class="muted"> · 一首歌一个任务，数字越大越占带宽</span></span>
-        <button class="select" @click="pick($event, parallelOpts.map(n => ({ label: `${n} 首`, value: n })), settings.downloadParallel, v => (settings.downloadParallel = v))">
+        <button class="select" @click="pick($event, parallelOpts.map(n => ({ label: `${n} 首`, value: n })), settings.downloadParallel, v => void setParallel(v))">
           {{ settings.downloadParallel }} 首<Icon name="chevronDown" :size="12" :stroke="2" />
         </button>
       </div>
@@ -310,6 +541,43 @@ onMounted(() => {
         <Segmented v-model="settings.theme" :options="themeOpts" />
       </div>
       <div class="row">
+        <span class="label">主题色</span>
+        <div class="swatches">
+          <button
+            v-for="a in accents"
+            :key="a.color"
+            class="swatch"
+            :class="{ on: settings.accent.toLowerCase() === a.color }"
+            :title="a.name"
+            :style="{ background: a.color }"
+            @click="setAccent(a.color)"
+          >
+            <Icon v-if="settings.accent.toLowerCase() === a.color" name="check" :size="12" :stroke="2.6" />
+          </button>
+          <input class="color-input" type="color" :value="settings.accent" title="自定义主题色" @input="setAccentFrom" />
+        </div>
+      </div>
+      <div class="row">
+        <span class="label">界面动效</span>
+        <input v-model="settings.animations" type="checkbox" class="switch" />
+      </div>
+      <div class="row">
+        <span class="label">窗口置顶</span>
+        <input v-model="settings.alwaysOnTop" type="checkbox" class="switch" />
+      </div>
+      <div class="row">
+        <span class="label">界面语言<span class="muted"> · 目前提供 English，韩国语 / 繁体中文后续补齐</span></span>
+        <div class="langs" data-i18n-skip>
+          <button
+            v-for="l in langOpts"
+            :key="l.value"
+            class="lang"
+            :class="{ on: settings.language === l.value }"
+            @click="setLanguage(l.value)"
+          >{{ l.label }}</button>
+        </div>
+      </div>
+      <div class="row">
         <span class="label">低性能模式<span class="muted"> · 关闭模糊与动画，适合核显 / 高分屏</span></span>
         <input v-model="settings.perfMode" type="checkbox" class="switch" />
       </div>
@@ -335,6 +603,16 @@ onMounted(() => {
       <div class="row">
         <span class="label">显示罗马音</span>
         <input v-model="settings.showRoma" type="checkbox" class="switch" />
+      </div>
+      <div class="row">
+        <span class="label">歌词字号</span>
+        <Segmented v-model="settings.lyricScale" :options="lyricSizeOpts" />
+      </div>
+      <div class="row">
+        <span class="label">歌词偏移</span>
+        <span class="muted num">{{ offsetLabel }}</span>
+        <input class="range" type="range" min="-5" max="5" step="0.5" :value="settings.lyricOffset" @input="setOffsetFrom" />
+        <button class="pill-btn small ghost" :disabled="settings.lyricOffset === 0" @click="settings.lyricOffset = 0">重置</button>
       </div>
     </div>
 
@@ -375,6 +653,31 @@ onMounted(() => {
             </div>
           </div>
 
+        </section>
+        <section v-show="tab === 'shortcut'">
+          <h2 class="group-title">软件内快捷键</h2>
+          <p class="hint">点击右侧的组合键后按下新快捷键；Esc 取消，Backspace / Delete 清除。</p>
+          <div class="card">
+            <div v-for="a in SOFT_ACTIONS" :key="a.id" class="row">
+              <span class="label">{{ a.label }}</span>
+              <button class="hotkey" :class="{ rec: capturing === `soft:${a.id}` }" @click="record('soft', a.id)">
+                {{ capturing === `soft:${a.id}` ? '按下新的快捷键…' : accelOf('soft', a.id) || '未设置' }}
+              </button>
+            </div>
+          </div>
+          <h2 class="group-title">全局快捷键</h2>
+          <div class="card">
+            <div class="row">
+              <span class="label">启用全局快捷键<span class="muted"> · 窗口不在前台时也生效</span></span>
+              <input v-model="settings.globalHotkeys" type="checkbox" class="switch" />
+            </div>
+            <div v-for="a in GLOBAL_ACTIONS" :key="a.id" class="row" :class="{ off: !settings.globalHotkeys }">
+              <span class="label">{{ a.label }}</span>
+              <button class="hotkey" :disabled="!settings.globalHotkeys" :class="{ rec: capturing === `global:${a.id}` }" @click="record('global', a.id)">
+                {{ capturing === `global:${a.id}` ? '按下新的快捷键…' : accelOf('global', a.id) || '未设置' }}
+              </button>
+            </div>
+          </div>
         </section>
         <section v-show="tab === 'about'">
           <h2 class="group-title">关于</h2>
@@ -495,6 +798,7 @@ onMounted(() => {
 }
 .label {
   flex: 1;
+  min-width: 0;
 }
 .path {
   max-width: 300px;
@@ -653,10 +957,86 @@ onMounted(() => {
 .select svg {
   opacity: 0.55;
 }
+.swatches {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  transition: transform 0.15s var(--ease-spring);
+}
+.swatch:hover {
+  transform: scale(1.12);
+}
+.swatch.on {
+  box-shadow:
+    0 0 0 2px var(--bg-elev),
+    0 0 0 3.5px var(--text-2);
+}
+.color-input {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.color-input::-webkit-color-swatch {
+  border-radius: 50%;
+  border: 1px solid var(--sep);
+}
+.range {
+  width: 150px;
+  accent-color: var(--accent);
+}
+.num {
+  min-width: 58px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.backup {
+  padding: 2px 14px 14px;
+}
+.backup textarea {
+  width: 100%;
+  resize: vertical;
+  border: 0;
+  outline: none;
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--fill);
+  color: var(--text);
+  font-family: ui-monospace, 'JetBrains Mono', monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  user-select: text;
+}
+.backup textarea:focus {
+  box-shadow:
+    0 0 0 3px var(--accent-soft),
+    0 0 0 1px var(--accent);
+}
+.backup-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
 .switch {
   appearance: none;
   width: 38px;
   height: 22px;
+  flex: none;
   border-radius: 11px;
   background: var(--fill-strong);
   position: relative;
@@ -688,4 +1068,45 @@ onMounted(() => {
 .about {
   line-height: 1.6;
 }
+.hotkey {
+  min-width: 150px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--text);
+  font-size: 12px;
+  font-family: ui-monospace, 'JetBrains Mono', monospace;
+}
+.hotkey:hover:not(:disabled) {
+  background: var(--fill-strong);
+}
+.hotkey.rec {
+  background: var(--accent);
+  color: #fff;
+}
+.hotkey:disabled {
+  opacity: 0.4;
+}
+.row.off .label {
+  color: var(--text-3);
+}
+.langs {
+  display: flex;
+  gap: 6px;
+}
+.lang {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.lang.on {
+  background: var(--accent-soft, rgba(250, 45, 72, 0.16));
+  color: var(--accent);
+  font-weight: 600;
+}
+
 </style>

@@ -1,7 +1,9 @@
 import { reactive, watch } from 'vue'
 import { api } from '../lib/api'
+import { songKey } from '../lib/aggregate'
+import { fetchWholeList } from '../lib/importList'
 import type { MusicInfo, UserList } from '../lib/types'
-import { debounce, uid } from '../lib/format'
+import { debounce, parseInterval, uid } from '../lib/format'
 
 export interface Library {
   liked: UserList
@@ -133,4 +135,71 @@ export function movePlaylist(from: number, to: number) {
   if (from === to || from < 0 || from >= arr.length) return
   const [list] = arr.splice(from, 1)
   arr.splice(to > from ? to - 1 : to, 0, list)
+}
+
+export type ListSortKey = 'name' | 'singer' | 'album' | 'duration' | 'source' | 'random'
+
+const compareText = (a: string, b: string) => a.localeCompare(b, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' })
+
+/** Sorts a library list in place (liked or a user playlist). */
+export function sortList(id: string, key: ListSortKey) {
+  const l = findList(id)
+  if (!l) return
+  const list = l.list
+  if (key === 'random') {
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      const tmp = list[i]
+      list[i] = list[j]
+      list[j] = tmp
+    }
+    return
+  }
+  list.sort((a, b) => {
+    switch (key) {
+      case 'name':
+        return compareText(a.name, b.name)
+      case 'singer':
+        return compareText(a.singer, b.singer)
+      case 'album':
+        return compareText(a.meta.albumName ?? '', b.meta.albumName ?? '')
+      case 'duration':
+        return parseInterval(a.interval) - parseInterval(b.interval)
+      case 'source':
+        return compareText(a.source, b.source)
+      default:
+        return 0
+    }
+  })
+}
+
+/** Removes later copies of a song that is already in the list. */
+export function dedupeList(id: string): number {
+  const l = findList(id)
+  if (!l) return 0
+  const seen = new Set<string>()
+  const before = l.list.length
+  l.list = l.list.filter(s => {
+    const key = songKey(s)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  return before - l.list.length
+}
+
+/** Fetches a saved online playlist again and appends the new songs. */
+export async function refreshPlaylist(id: string): Promise<number> {
+  const l = findList(id)
+  if (!l?.origin) return 0
+  const r = await fetchWholeList(l.origin.source, l.origin.id)
+  const before = l.list.length
+  addToList(id, r.songs)
+  return l.list.length - before
+}
+
+export function copyPlaylist(id: string): UserList | null {
+  const l = findList(id)
+  if (!l) return null
+  return createPlaylist(`${l.name} 副本`, l.list.slice(), l.origin ? { ...l.origin } : undefined)
 }

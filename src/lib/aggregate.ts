@@ -153,8 +153,18 @@ export async function searchAll(keyword: string, page = 1, limit = 30): Promise<
     const err = settled.find(r => r.status === 'rejected') as PromiseRejectedResult | undefined
     throw err?.reason instanceof Error ? err.reason : new Error('搜索失败')
   }
+  // Keep one row per platform: the same recording on five platforms is five
+  // rows, each with its own quality/link, the way LX Music lists search results.
+  const seen = new Set<string>()
+  const list: MusicInfo[] = []
+  for (const s of interleave(ok.map(r => r.list))) {
+    const key = `${s.source}:${s.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    list.push(s)
+  }
   return {
-    list: mergeSongs(ok.map(r => r.list)),
+    list,
     allPage: Math.max(1, ...ok.map(r => r.allPage || 1)),
     total: Math.max(0, ...ok.map(r => r.total || 0)),
   }

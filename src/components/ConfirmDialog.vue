@@ -33,7 +33,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 
 <template>
   <Transition name="dlg">
-    <div v-if="ui.confirm" class="overlay" @mousedown.self="answer(false)">
+    <div v-if="ui.confirm" class="overlay" @pointerdown.self="answer(false)">
       <div class="dialog" role="alertdialog" aria-modal="true" :aria-label="ui.confirm.message">
         <div class="msg">{{ ui.confirm.message }}</div>
         <div class="actions">

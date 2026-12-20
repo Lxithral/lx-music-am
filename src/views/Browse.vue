@@ -208,11 +208,15 @@ onBeforeUnmount(() => io?.disconnect())
 }
 .drop-enter-active,
 .drop-leave-active {
-  transition: opacity 0.2s, transform 0.25s var(--ease-spring);
+  transition:
+    opacity 0.2s ease,
+    clip-path 0.4s var(--ease-spring),
+    transform 0.4s var(--ease-spring);
 }
 .drop-enter-from,
 .drop-leave-to {
   opacity: 0;
+  clip-path: inset(0 0 100% 0 round 12px);
   transform: translateY(-6px);
 }
 </style>

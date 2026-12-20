@@ -66,7 +66,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 
 <template>
   <Transition name="dlg">
-    <div v-if="ui.editSong" class="overlay" @mousedown.self="close">
+    <div v-if="ui.editSong" class="overlay" @pointerdown.self="close">
       <form class="dialog" role="dialog" aria-modal="true" aria-label="编辑信息" @submit.prevent="save">
         <header>
           <Cover class="art" :src="ui.editSong.meta.picUrl" :source="ui.editSong.source" :px="160" :radius="6" />

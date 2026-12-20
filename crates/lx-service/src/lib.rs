@@ -227,7 +227,9 @@ impl Service {
                 if !(url.starts_with("http://") || url.starts_with("https://")) {
                     bail!("只支持 http(s) 链接");
                 }
-                let script = lx_core::http::get_text(&url, &[]).await?;
+                // GitHub raw and most CDNs reject requests without a UA.
+                const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+                let script = lx_core::http::get_text(&url, &[("User-Agent", UA)]).await?;
                 to_json(self.userapis.import(&script).await?)
             }
             "userApiRemove" => {
@@ -662,10 +664,32 @@ fn audio_loopback_thread(svc: Arc<Service>, server: tiny_http::Server) {
         let svc = svc.clone();
         let handle = handle.clone();
         std::thread::spawn(move || {
-            // No CORS headers: `<audio>` needs none, and without them other pages
-            // on this machine cannot read what this server returns.
-            let resp = loopback_response(&handle, &svc, &req)
+            let mut resp = loopback_response(&handle, &svc, &req)
                 .unwrap_or_else(|| tiny_http::Response::from_string("not found").with_status_code(404));
+            // The effects chain reads this stream through Web Audio, which needs CORS.
+            // Only allow the app's own windows (and the Vite dev origin) to read it, so
+            // unrelated pages on this machine still cannot access the audio server.
+            const AUDIO_ORIGINS: &[&str] = &[
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+                "tauri://localhost",
+                "http://127.0.0.1:1420",
+                "http://localhost:1420",
+            ];
+            if let Some(origin) = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Origin"))
+                .map(|h| h.value.as_str().to_string())
+                .filter(|origin| AUDIO_ORIGINS.contains(&origin.as_str()))
+            {
+                if let Ok(h) = tiny_http::Header::from_bytes("Access-Control-Allow-Origin", origin.as_bytes()) {
+                    resp.add_header(h);
+                }
+                if let Ok(h) = tiny_http::Header::from_bytes("Vary", "Origin") {
+                    resp.add_header(h);
+                }
+            }
             let _ = req.respond(resp);
         });
     }

@@ -96,6 +96,7 @@ body {
   font-feature-settings: 'cv11', 'ss03';
   user-select: none;
   -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
   cursor: default;
 }
 button {
@@ -105,6 +106,7 @@ button {
   border: 0;
   padding: 0;
   cursor: default;
+  touch-action: manipulation;
 }
 input,
 textarea,
@@ -115,9 +117,11 @@ select {
 a {
   color: inherit;
   text-decoration: none;
+  touch-action: manipulation;
 }
 img {
   -webkit-user-drag: none;
+  -webkit-touch-callout: none;
 }
 ::selection {
   background: var(--accent-soft);
@@ -277,6 +281,21 @@ img {
     transform: rotate(360deg);
   }
 }
+/* Lyrics ↔ play queue switch (side panel and full-screen player). */
+.panel-swap-enter-active {
+  transition: opacity 0.2s ease, transform 0.34s var(--ease-spring);
+}
+.panel-swap-leave-active {
+  transition: opacity 0.13s ease, transform 0.13s ease;
+}
+.panel-swap-enter-from {
+  opacity: 0;
+  transform: translateY(12px) scale(0.985);
+}
+.panel-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.99);
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -318,6 +337,15 @@ html.perf .drag-anim {
   transition: transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1) !important;
 }
 
+/* Stop the ambient cover animation when the window is unfocused, minimised or
+   hidden. It is a full-screen compositor animation, so on weak GPUs this is the
+   difference between an idle desktop and a pegged GPU while the user is doing
+   something else. */
+html.window-blurred .bg .a,
+html.window-hidden .bg .a {
+  animation-play-state: paused;
+}
+
 /* Soft blur/fade for panels and bars that appear or hide from settings. */
 .fade-blur-enter-active,
 .fade-blur-leave-active {
@@ -329,3 +357,36 @@ html.perf .drag-anim {
   filter: blur(6px);
   transform: translateY(-4px);
 }
+
+/* 设置里的「界面动效」开关。 */
+html[data-motion='off'] *,
+html[data-motion='off'] *::before,
+html[data-motion='off'] *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+}
+
+@media (any-pointer: coarse) {
+  button:not(:disabled):active {
+    filter: brightness(0.9);
+  }
+  a:active {
+    opacity: 0.74;
+  }
+}
+
+/* Feedback applied only while a touch hold is active. */
+.touch-pressing {
+  transition:
+    transform 0.12s ease,
+    filter 0.12s ease;
+  filter: brightness(0.94);
+}
+.touch-armed {
+  transform: scale(0.975);
+  filter: brightness(0.9);
+  transition:
+    transform 0.16s ease,
+    filter 0.16s ease;
+}
+

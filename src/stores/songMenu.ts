@@ -1,7 +1,7 @@
 import type { Router } from 'vue-router'
 import type { MusicInfo } from '../lib/types'
 import { api } from '../lib/api'
-import { addToList, createPlaylist, isLiked, library, removeFromList, toggleLike } from './library'
+import { addToList, createPlaylist, isLiked, library, moveInList, removeFromList, toggleLike } from './library'
 import { enqueueDownloads } from './download'
 import { addToQueue, playNext, playSong } from './player'
 import { confirmDialog, openMenu, promptDialog, toast, ui, type MenuItem } from './ui'
@@ -11,23 +11,29 @@ import { deleteLocalSongs } from './local'
 export function songMenu(
   e: MouseEvent,
   songs: MusicInfo[],
-  opts: { router?: Router; listId?: string; extra?: MenuItem[] } = {},
+  opts: { router?: Router; listId?: string; index?: number; total?: number; extra?: MenuItem[]; nowPlaying?: boolean } = {},
 ) {
   if (!songs.length) return
   const one = songs.length === 1 ? songs[0] : null
   const liked = one ? isLiked(one) : false
   const items: MenuItem[] = []
-  if (one) {
-    items.push({ label: '播放', action: () => playSong(one) })
-    items.push({ label: '下一首播放', action: () => playNext(one) })
+  if (opts.nowPlaying) {
+    items.push({ label: '音效设置…', action: () => (ui.soundEffect = true) }, { divider: true, label: '' })
   }
-  items.push({ label: '添加到待播清单', action: () => addToQueue(songs) })
+  if (one) {
+    if (!opts.nowPlaying) {
+      items.push({ label: '播放', action: () => playSong(one) })
+      items.push({ label: '下一首播放', action: () => playNext(one) })
+    }
+  }
+  if (!opts.nowPlaying) items.push({ label: '添加到待播歌单', action: () => addToQueue(songs) })
   const online = songs.filter(s => s.source !== 'local')
   if (online.length) items.push({ label: online.length > 1 ? `下载 ${online.length} 首` : '下载', action: () => void enqueueDownloads(online) })
-  items.push({ divider: true, label: '' })
+  if (!opts.nowPlaying || online.length) items.push({ divider: true, label: '' })
   if (one) items.push({ label: liked ? '取消喜欢' : '喜欢', action: () => toggleLike(one) })
   items.push({
     label: '添加到歌单',
+    openOnClick: true,
     children: [
       {
         label: '新建歌单…',
@@ -50,6 +56,17 @@ export function songMenu(
     ],
   })
   if (opts.listId) {
+    if (opts.index != null) {
+      items.push({ divider: true, label: '' })
+      items.push({ label: '上移', disabled: opts.index <= 0, action: () => moveInList(opts.listId!, opts.index!, opts.index! - 1) })
+      items.push({
+        label: '下移',
+        disabled: opts.total != null && opts.index >= opts.total - 1,
+        // `moveInList` takes an insertion slot in the original list, so moving
+        // down one row means inserting after the next row (index + 2).
+        action: () => moveInList(opts.listId!, opts.index!, opts.index! + 2),
+      })
+    }
     items.push({ label: '从这个歌单移除', danger: true, action: () => removeFromList(opts.listId!, songs.map(s => s.id)) })
   }
   if (one && opts.router) {
@@ -97,5 +114,6 @@ export function songMenu(
     })
   }
   if (opts.extra?.length) items.push({ divider: true, label: '' }, ...opts.extra)
-  openMenu(e, items)
+  const anchor = e.type === 'click' && e.currentTarget instanceof Element ? e.currentTarget : null
+  openMenu(e, items, { anchor })
 }

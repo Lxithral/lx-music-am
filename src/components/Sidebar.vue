@@ -92,6 +92,10 @@ async function deleteOne(l: { id: string; name: string }) {
 const { from: dragFrom, down: listDragDown } = useDragSort(
   () => true,
   (from, to) => movePlaylist(from, to),
+  (e, i) => {
+    const l = library.playlists[i]
+    if (l) listMenu(new MouseEvent('contextmenu', { clientX: e.clientX, clientY: e.clientY }), l)
+  },
 )
 const active = (p: string) => computed(() => route.path === p)
 const isHome = active('/')
@@ -149,20 +153,22 @@ defineExpose({ focus: () => input.value?.focus() })
         @focus="focused = true"
         @blur="onBlur"
       />
-      <button v-if="q" class="clear" @mousedown.prevent="q = ''; tips = []"><Icon name="x" :size="10" :stroke="2.6" /></button>
-      <div v-if="focused && (tips.length || (!q && settings.searchHistory.length))" class="tips">
-        <template v-if="tips.length">
-          <button v-for="(t, i) in tips" :key="t" :class="{ on: i === tipIdx }" @mousedown.prevent="go(t)">
-            <Icon name="search" :size="12" /> <span class="ellipsis">{{ t }}</span>
-          </button>
-        </template>
-        <template v-else>
-          <div class="tips-head">最近搜索</div>
-          <button v-for="t in settings.searchHistory.slice(0, 6)" :key="t" @mousedown.prevent="go(t)">
-            <Icon name="clock" :size="12" /> <span class="ellipsis">{{ t }}</span>
-          </button>
-        </template>
-      </div>
+      <button v-if="q" class="clear" @pointerdown.prevent="q = ''; tips = []"><Icon name="x" :size="10" :stroke="2.6" /></button>
+      <Transition name="tips">
+        <div v-if="focused && (tips.length || (!q && settings.searchHistory.length))" class="tips">
+          <template v-if="tips.length">
+            <button v-for="(t, i) in tips" :key="t" :class="{ on: i === tipIdx }" @pointerdown.prevent="go(t)">
+              <Icon name="search" :size="12" /> <span class="ellipsis">{{ t }}</span>
+            </button>
+          </template>
+          <template v-else>
+            <div class="tips-head">最近搜索</div>
+            <button v-for="t in settings.searchHistory.slice(0, 6)" :key="t" @pointerdown.prevent="go(t)">
+              <Icon name="clock" :size="12" /> <span class="ellipsis">{{ t }}</span>
+            </button>
+          </template>
+        </div>
+      </Transition>
     </div>
 
     <nav class="nav">
@@ -261,8 +267,9 @@ defineExpose({ focus: () => input.value?.focus() })
   color: var(--text-2);
 }
 .brand img {
-  width: 20px;
-  height: 20px;
+  width: 28px;
+  height: 28px;
+  flex: none;
 }
 .search {
   position: relative;
@@ -319,6 +326,20 @@ defineExpose({ focus: () => input.value?.focus() })
   font-size: 11px;
   font-weight: 600;
   color: var(--text-3);
+}
+.tips-enter-active,
+.tips-leave-active {
+  transition:
+    opacity 0.2s ease,
+    clip-path 0.36s var(--ease-spring),
+    transform 0.36s var(--ease-spring);
+}
+.tips-enter-from,
+.tips-leave-to {
+  opacity: 0;
+  clip-path: inset(0 0 100% 0 round 10px);
+  transform: translateY(-4px) scale(0.985);
+  transform-origin: top center;
 }
 .tips button {
   width: 100%;
@@ -478,4 +499,5 @@ defineExpose({ focus: () => input.value?.focus() })
 .dot.error {
   background: #ff453a;
 }
+
 </style>

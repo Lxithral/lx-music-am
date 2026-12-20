@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { fmtTime } from '../lib/format'
+import { activeIndex } from '../lib/lyric'
 import { isLiked, toggleLike } from '../stores/library'
 import { current, cycleRepeat, next, player, prev, seek, toggle, toggleShuffle } from '../stores/player'
 import { settings } from '../stores/settings'
@@ -10,11 +11,28 @@ import { QUALITY_NAMES } from '../lib/types'
 import Cover from './Cover.vue'
 import Icon from './Icon.vue'
 import Slider from './Slider.vue'
+import ScrollText from './ScrollText.vue'
 import WindowControls from './WindowControls.vue'
 import { platform } from '../lib/api'
 
 const scrub = ref<number | null>(null)
 const shownTime = computed(() => scrub.value ?? player.time)
+const lyricLine = computed(() => {
+  if (!current.value) return ''
+  const lines = player.lyric.lines
+  let i = activeIndex(lines, shownTime.value)
+  while (i >= 0) {
+    if (lines[i].text) return lines[i].text
+    i--
+  }
+  return ''
+})
+const showLyric = computed(() => player.playing && !!lyricLine.value)
+const artistLine = computed(() => {
+  const c = current.value
+  if (!c) return ''
+  return `${c.singer}${c.meta.albumName ? ` — ${c.meta.albumName}` : ''}`
+})
 const lastVolume = ref(0.8)
 const volIcon = computed(() => (settings.volume === 0 ? 'mute' : settings.volume < 0.5 ? 'volumeLow' : 'volume'))
 
@@ -94,11 +112,12 @@ function side(p: 'queue' | 'lyrics') {
         </button>
         <div class="meta">
           <div class="line1">
-            <span class="title ellipsis">{{ current.name }}</span>
+            <ScrollText v-if="showLyric" class="title lyric-now" :text="lyricLine" />
+            <ScrollText v-else class="title" :text="current.name" />
             <span v-if="player.loading" class="spin" />
           </div>
-          <div class="line2 ellipsis">
-            {{ current.singer }}<template v-if="current.meta.albumName"> — {{ current.meta.albumName }}</template>
+          <div class="line2">
+            <ScrollText :text="artistLine" />
           </div>
           <div class="prog">
             <span class="tm">{{ fmtTime(shownTime) }}</span>
@@ -131,7 +150,7 @@ function side(p: 'queue' | 'lyrics') {
         <button v-if="settings.showLyricPanel" class="ic tog" :class="{ on: ui.sidePanel === 'lyrics' }" title="歌词" @click="side('lyrics')">
         <Icon name="lyrics" :size="18" />
       </button>
-      <button class="ic tog" :class="{ on: ui.sidePanel === 'queue' }" title="待播清单" @click="side('queue')">
+      <button class="ic tog" :class="{ on: ui.sidePanel === 'queue' }" title="待播歌单" @click="side('queue')">
         <Icon name="queue" :size="18" />
       </button>
       <WindowControls v-if="platform === 'windows' && settings.windowControls !== 'left'" class="wc" />
@@ -214,6 +233,9 @@ function side(p: 'queue' | 'lyrics') {
   box-shadow: inset 0 0 0 1px var(--lcd-border);
   overflow: hidden;
 }
+.wc {
+  flex: none;
+}
 .art {
   position: relative;
   width: 44px;
@@ -248,11 +270,21 @@ function side(p: 'queue' | 'lyrics') {
 .line1 {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
   font-size: 12.5px;
   font-weight: 600;
   line-height: 15px;
+}
+.line1 .title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.line1 .spin {
+  flex: none;
 }
 .line1 .spin {
   width: 11px;
@@ -260,6 +292,7 @@ function side(p: 'queue' | 'lyrics') {
   border-width: 1.5px;
 }
 .line2 {
+  width: 100%;
   max-width: 100%;
   font-size: 11.5px;
   line-height: 14px;
@@ -274,9 +307,14 @@ function side(p: 'queue' | 'lyrics') {
   align-items: center;
   gap: 6px;
   padding: 0 4px;
+  transition: bottom 0.2s;
+}
+.lcd:hover .prog {
+  bottom: -1px;
 }
 .tm {
   font-size: 10px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
   opacity: 0;
@@ -379,9 +417,17 @@ function side(p: 'queue' | 'lyrics') {
   }
 }
 @media (max-width: 1020px) {
-  .vol,
-  .ctl.small {
+  /* Keep 返回/前进 and the window buttons; only the playback extras give way. */
+  .controls > .ctl.small {
     display: none;
+  }
+  .bar {
+    gap: 10px;
+    padding: 0 12px;
+    grid-template-columns: max-content minmax(150px, 1fr) max-content;
+  }
+  .wc {
+    margin: 0 -12px 0 6px;
   }
 }
 .wc {
@@ -389,4 +435,5 @@ function side(p: 'queue' | 'lyrics') {
   margin: 0 -18px 0 8px;
   align-self: flex-start;
 }
+
 </style>

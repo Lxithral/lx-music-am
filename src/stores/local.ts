@@ -29,6 +29,17 @@ export async function scanLocal() {
   }
 }
 
+/** Shows a finished download in 本地音乐 without a full rescan. */
+export async function addLocalFile(path: string) {
+  try {
+    const song = await api.localSong(path)
+    if (local.scanned && !local.songs.some(s => s.id === song.id)) local.songs.push(song)
+    local.dirs = await api.localDirs()
+  } catch {
+    // The next scan picks it up.
+  }
+}
+
 export async function addLocalDir() {
   try {
     const dir = await pickFolder()

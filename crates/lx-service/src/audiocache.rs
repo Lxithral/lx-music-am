@@ -123,7 +123,7 @@ fn referer_for(url: &str) -> String {
     parsed.map(|u| format!("{}://{}/", u.scheme(), u.host_str().unwrap_or(""))).unwrap_or_default()
 }
 
-fn cacheable_url(url: &str) -> bool {
+pub fn cacheable_url(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     (u.starts_with("http://") || u.starts_with("https://"))
         && !u.contains(".m3u8")
@@ -295,72 +295,7 @@ impl AudioCache {
 
     async fn download(&self, key: &str, song_id: &str, quality: &str, url: &str, via: Option<String>) -> Result<()> {
         let tmp = self.path(key).with_extension("part");
-        let referer = referer_for(url);
-        let origin = referer.trim_end_matches('/');
-        let mut resp = lx_core::http::client()
-            .get(url)
-            .header("User-Agent", lx_core::http::UA_DESKTOP)
-            .header("Accept", "*/*")
-            .header("Referer", &referer)
-            .header("Origin", origin)
-            .timeout(Duration::from_secs(300))
-            .send()
-            .await?;
-        if matches!(resp.status().as_u16(), 401 | 403) {
-            resp = lx_core::http::client()
-                .get(url)
-                .header("User-Agent", lx_core::http::UA_DESKTOP)
-                .header("Accept", "*/*")
-                .timeout(Duration::from_secs(300))
-                .send()
-                .await?;
-        }
-        if !resp.status().is_success() {
-            bail!("audio GET {} -> {}", url, resp.status());
-        }
-        let header_ct = resp.headers().get(lx_core::reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        if resp.content_length().is_some_and(|n| n > MAX_FILE) {
-            bail!("audio too large");
-        }
-        // Stream to disk: a FLAC can be tens of MB, and this runs beside playback.
-        let mut file = tokio::fs::File::create(&tmp).await?;
-        let mut total: u64 = 0;
-        let mut mime = "";
-        let written: Result<()> = async {
-            while let Some(chunk) = resp.chunk().await? {
-                if total == 0 {
-                    if matches!(chunk.first(), Some(b'<' | b'{')) {
-                        bail!("audio response is not audio");
-                    }
-                    mime = sniff_audio(&chunk);
-                    if mime == "application/octet-stream" {
-                        if header_ct.starts_with("video/mp4") {
-                            mime = "audio/mp4";
-                        } else if header_ct.starts_with("audio/") {
-                            mime = "audio/mpeg";
-                        } else {
-                            bail!("unrecognised audio");
-                        }
-                    }
-                }
-                total += chunk.len() as u64;
-                if total > MAX_FILE {
-                    bail!("audio too large");
-                }
-                file.write_all(&chunk).await?;
-            }
-            file.flush().await?;
-            if total < MIN_FILE {
-                bail!("audio too small");
-            }
-            Ok(())
-        }
-        .await;
-        drop(file);
-        if let Err(e) = written {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(e);
-        }
+        let (mime, total) = fetch(url, &tmp, |_, _| {}).await?;
         let dest = self.path(key);
         tokio::fs::rename(&tmp, &dest).await?;
         let entry = Entry { song_id: song_id.into(), quality: quality.into(), mime: mime.into(), size: total, at: now_secs(), via };
@@ -380,6 +315,80 @@ impl AudioCache {
         };
         serve_file(&self.path(key), mime, range, head).await
     }
+}
+
+/// Streams `url` into `dest`, reporting (bytes so far, total). Fails, leaving no
+/// file, unless what arrives is audio. Returns its type and size.
+pub async fn fetch(url: &str, dest: &Path, progress: impl Fn(u64, Option<u64>)) -> Result<(&'static str, u64)> {
+    let referer = referer_for(url);
+    let origin = referer.trim_end_matches('/');
+    let mut resp = lx_core::http::client()
+        .get(url)
+        .header("User-Agent", lx_core::http::UA_DESKTOP)
+        .header("Accept", "*/*")
+        .header("Referer", &referer)
+        .header("Origin", origin)
+        .timeout(Duration::from_secs(300))
+        .send()
+        .await?;
+    if matches!(resp.status().as_u16(), 401 | 403) {
+        resp = lx_core::http::client()
+            .get(url)
+            .header("User-Agent", lx_core::http::UA_DESKTOP)
+            .header("Accept", "*/*")
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await?;
+    }
+    if !resp.status().is_success() {
+        bail!("audio GET {} -> {}", url, resp.status());
+    }
+    let header_ct = resp.headers().get(lx_core::reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let expected = resp.content_length();
+    if expected.is_some_and(|n| n > MAX_FILE) {
+        bail!("audio too large");
+    }
+    // Stream to disk: a FLAC can be tens of MB, and this runs beside playback.
+    let mut file = tokio::fs::File::create(dest).await?;
+    let mut total: u64 = 0;
+    let mut mime = "";
+    let written: Result<()> = async {
+        while let Some(chunk) = resp.chunk().await? {
+            if total == 0 {
+                if matches!(chunk.first(), Some(b'<' | b'{')) {
+                    bail!("audio response is not audio");
+                }
+                mime = sniff_audio(&chunk);
+                if mime == "application/octet-stream" {
+                    if header_ct.starts_with("video/mp4") {
+                        mime = "audio/mp4";
+                    } else if header_ct.starts_with("audio/") {
+                        mime = "audio/mpeg";
+                    } else {
+                        bail!("unrecognised audio");
+                    }
+                }
+            }
+            total += chunk.len() as u64;
+            if total > MAX_FILE {
+                bail!("audio too large");
+            }
+            file.write_all(&chunk).await?;
+            progress(total, expected);
+        }
+        file.flush().await?;
+        if total < MIN_FILE {
+            bail!("audio too small");
+        }
+        Ok(())
+    }
+    .await;
+    drop(file);
+    if let Err(e) = written {
+        let _ = tokio::fs::remove_file(dest).await;
+        return Err(e);
+    }
+    Ok((mime, total))
 }
 
 /// Answers a (Range) request for `path`.

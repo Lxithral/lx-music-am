@@ -7,6 +7,7 @@ import { fetchWholeList } from '../lib/importList'
 import type { MusicInfo, Source } from '../lib/types'
 import { SOURCE_NAMES } from '../lib/types'
 import { createPlaylist, deletePlaylist, findList, library, renamePlaylist } from '../stores/library'
+import { downloadSongs } from '../stores/download'
 import { playList, shufflePlay, addToQueue } from '../stores/player'
 import { confirmDialog, openMenu, toast } from '../stores/ui'
 import Cover from '../components/Cover.vue'
@@ -108,17 +109,36 @@ async function load(reset: boolean) {
 }
 watch(() => [props.kind, props.source, props.bangid, props.id], () => load(true), { immediate: true })
 
-async function saveToLibrary() {
-  let list = online.value.list
-  // Only the pages scrolled to are loaded; a saved playlist should have every song.
-  if (props.kind === 'playlist' && props.source && props.id && list.length < total.value) {
-    try {
-      list = (await fetchWholeList(props.source, props.id)).songs
-    } catch {
-      /* keep what is loaded */
+/** Every song of this page's list: only the pages scrolled to are loaded. Keeps
+ *  going if the user opens another page meanwhile. */
+async function allSongs(): Promise<MusicInfo[]> {
+  const list = [...songs.value]
+  if (!canMore.value) return list
+  const { kind, source, bangid, id } = props
+  const all = total.value
+  let p = page.value
+  try {
+    if (kind === 'playlist') return (await fetchWholeList(source!, decodeURIComponent(id!))).songs
+    while (kind === 'chart' && list.length < all) {
+      p++
+      const r = await cached(`board:${source}:${bangid}:${p}`, () => api.leaderboardList(source!, bangid!, p))
+      if (!r.list.length) break
+      list.push(...r.list)
     }
+  } catch {
+    /* keep what is loaded */
   }
-  const l = createPlaylist(online.value.name || '收藏的歌单', list)
+  return list
+}
+async function downloadAll() {
+  const name = title.value
+  const list = (await allSongs()).filter(s => s.source !== 'local')
+  if (list.length > 20 && !(await confirmDialog(`下载「${name}」的全部 ${list.length} 首歌？`, { okLabel: '下载' }))) return
+  await downloadSongs(list)
+}
+async function saveToLibrary() {
+  const name = online.value.name || '收藏的歌单'
+  const l = createPlaylist(name, await allSongs())
   toast(`已收藏为播放列表「${l.name}」，共 ${l.list.length} 首`)
 }
 async function startRename() {
@@ -135,7 +155,8 @@ function finishRename() {
 }
 function more(e: MouseEvent) {
   const items = [{ label: '全部添加到待播清单', action: () => addToQueue(songs.value) }]
-  if (!local.value) items.push({ label: '收藏为我的播放列表', action: saveToLibrary })
+  if (!local.value) items.push({ label: '收藏为我的播放列表', action: () => void saveToLibrary() })
+  if (songs.value.some(s => s.source !== 'local')) items.push({ label: '下载全部', action: () => void downloadAll() })
   if (props.kind === 'list') {
     items.push({ label: '重命名', action: () => void startRename() })
     items.push({

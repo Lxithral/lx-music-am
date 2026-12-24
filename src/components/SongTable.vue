@@ -108,10 +108,10 @@ function menu(e: MouseEvent, s: MusicInfo) {
   content-visibility: auto;
   contain-intrinsic-size: auto 50px;
 }
-.row:nth-child(odd):not(.head) {
+.row:nth-child(odd):not(.head):not(.sel) {
   background: var(--row-alt);
 }
-.row:not(.head):hover {
+.row:not(.head):not(.sel):hover {
   background: var(--row-hover);
 }
 .row.sel,

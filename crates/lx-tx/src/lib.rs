@@ -243,6 +243,38 @@ pub async fn hot_search() -> Result<Vec<String>> {
         .unwrap_or_default())
 }
 
+// ---------------------------------------------------------------- discovery
+
+/// One `musicu.fcg` call; returns its `data`.
+async fn musicu_call(module: &str, method: &str, param: Value) -> Result<Value> {
+    let body = json!({
+        "comm": { "ct": "19", "cv": "1859", "uin": "0" },
+        "req": { "module": module, "method": method, "param": param },
+    });
+    let mut last_err = anyhow!("tx {method} failed");
+    for _ in 0..3 {
+        match post_json(MUSICU, &body, &[("User-Agent", UA_IE9)]).await {
+            Ok(mut r) if code_ok(&r) && code_ok(&r["req"]) => return Ok(r["req"]["data"].take()),
+            Ok(r) => last_err = anyhow!("tx {method}: code {} / {}", r["code"], r["req"]["code"]),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+/// Songs QQ Music recommends next to `info` (a song from this platform). About a dozen.
+pub async fn similar(info: &MusicInfo) -> Result<Vec<MusicInfo>> {
+    let id = song_id(info).await.context("tx similar: songId")?;
+    let data = musicu_call("music.recommend.TrackRelationServer", "GetSimilarSongs", json!({ "songid": id })).await?;
+    Ok(data["vecSong"].as_array().map(|a| a.iter().filter_map(|x| to_music_info(&x["track"])).collect()).unwrap_or_default())
+}
+
+/// New releases by region: 5 latest, 1 mainland, 6 Hong Kong / Taiwan, 2 western, 4 Korea, 3 Japan.
+pub async fn new_songs(region: u32) -> Result<Vec<MusicInfo>> {
+    let data = musicu_call("newsong.NewSongServer", "get_new_song_info", json!({ "type": region })).await?;
+    Ok(to_music_list(&data["songlist"]))
+}
+
 // ---------------------------------------------------------------- lyric & pic
 
 static SONG_IDS: Lazy<Mutex<HashMap<String, i64>>> = Lazy::new(Default::default);

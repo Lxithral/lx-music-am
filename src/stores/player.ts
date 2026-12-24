@@ -56,6 +56,8 @@ let loadedUrlFor = ''
 let refetchedFor = ''
 let cacheKeyFor = ''
 let skipCacheFor = ''
+/** The song whose link last failed to play: its next link gets checked first. */
+let badLinkFor = ''
 /**
  * Which copy of the current song plays: after a failure, the same song from
  * another platform (`song.alts`). The next one is chosen by what has played
@@ -102,6 +104,7 @@ audio.addEventListener('playing', () => {
   fails = 0
   refetchedFor = ''
   skipCacheFor = ''
+  badLinkFor = ''
   // WebKit only advertises previous/next to the system panel for handlers
   // registered while the element is already playing, so re-sync here.
   syncMediaSession()
@@ -149,6 +152,7 @@ audio.addEventListener('error', () => {
     return
   }
   if (song.source === 'local') return fail(`「${song.name}」${code === 4 ? '格式不支持' : '无法播放'}`)
+  badLinkFor = song.id
   // A long pause can outlive a signed URL: refetch once at the same position.
   // `refetchedFor` stops a loop when the fresh link fails as well.
   if (player.time > 1 && loadedUrlFor === song.id && refetchedFor !== song.id) {
@@ -170,7 +174,8 @@ audio.addEventListener('error', () => {
   })
 })
 
-async function ensureAlts(song: MusicInfo): Promise<void> {
+/** Searches every platform for other copies of `song` and adds them to its `alts`. */
+export async function ensureAlts(song: MusicInfo): Promise<void> {
   try {
     const r = await searchAll(`${song.name} ${song.singer}`.trim(), 1, 20)
     // Search results are merged per song: the other platforms' copies sit in `alts`.
@@ -277,7 +282,7 @@ async function load(index: number, autoplay = true) {
       } else {
         cacheKeyFor = ''
         // Streams straight from the source; the backend caches a copy meanwhile.
-        const got = await api.musicUrl(pick, settings.quality).catch(e => {
+        const got = await api.musicUrl(pick, settings.quality, badLinkFor === song.id).catch(e => {
           notePlayable(pick.source, false)
           throw e
         })

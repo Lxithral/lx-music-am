@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { BiliTask } from '../lib/types'
 import Icon from './Icon.vue'
 
 /** One download's state as a small round control: download → progress ring → play (or retry). */
-const props = defineProps<{ task?: BiliTask }>()
+const props = defineProps<{
+  task?: { state: 'queued' | 'running' | 'done' | 'error'; done: number; total: number | null; error: string | null }
+}>()
 const emit = defineEmits<{ download: []; play: [] }>()
 
 const C = 2 * Math.PI * 7.5

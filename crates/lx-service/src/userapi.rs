@@ -11,8 +11,11 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 const QUALITY_ORDER: [&str; 4] = ["flac24bit", "flac", "320k", "128k"];
+/// A script that has run this long may hold an expired session.
+const STALE_AFTER: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,6 +117,9 @@ pub struct UserApis {
     dir: PathBuf,
     list: Mutex<Vec<UserApiInfo>>,
     runtimes: Mutex<HashMap<String, Arc<UserApiRuntime>>>,
+    /// When each running script was started (wall clock: it counts time asleep).
+    started: Mutex<HashMap<String, SystemTime>>,
+    pub(crate) stale_after: Duration,
     errors: Mutex<HashMap<String, String>>,
     status: Mutex<UserApiStatus>,
     logs: Mutex<Vec<LogLine>>,
@@ -169,6 +175,8 @@ impl UserApis {
             dir,
             list: Mutex::new(list),
             runtimes: Mutex::new(HashMap::new()),
+            started: Mutex::new(HashMap::new()),
+            stale_after: STALE_AFTER,
             errors: Mutex::new(HashMap::new()),
             status: Mutex::new(UserApiStatus { status: "none".into(), ..Default::default() }),
             logs: Mutex::new(Vec::new()),
@@ -235,6 +243,44 @@ impl UserApis {
         }
         out.extend(rest.into_iter().map(|(_, id)| id));
         out
+    }
+
+    /// Starts the scripts for `platform` that have been running for a while afresh.
+    /// False if there were none (or none came back up; the old ones then stay).
+    pub(crate) async fn restart_stale(&self, platform: &str) -> bool {
+        let old: Vec<(String, Arc<UserApiRuntime>)> = {
+            let mut started = self.started.lock().unwrap();
+            let now = SystemTime::now();
+            let runtimes = self.runtimes.lock().unwrap();
+            runtimes
+                .iter()
+                .filter(|(_, rt)| supports_music_url(rt, platform))
+                .filter(|(id, _)| {
+                    // Claimed here, so songs failing side by side restart a script once.
+                    let stale = started.get(*id).and_then(|t| now.duration_since(*t).ok()).is_none_or(|age| age >= self.stale_after);
+                    if stale {
+                        started.insert(id.to_string(), now);
+                    }
+                    stale
+                })
+                .map(|(id, rt)| (id.clone(), rt.clone()))
+                .collect()
+        };
+        let fresh = futures::future::join_all(old.iter().map(|(id, _)| self.launch(id))).await;
+        let mut any = false;
+        for ((id, _), r) in old.iter().zip(fresh) {
+            if let Ok(rt) = r {
+                // Unless it was removed meanwhile.
+                if let Some(slot) = self.runtimes.lock().unwrap().get_mut(id) {
+                    *slot = rt;
+                    any = true;
+                }
+            }
+        }
+        if any {
+            self.note("所有源都没拿到可用链接，已重新启动自定义源再试一次");
+        }
+        any
     }
 
     pub(crate) fn note(&self, message: &str) {
@@ -363,16 +409,20 @@ impl UserApis {
         }
     }
 
+    async fn launch(&self, id: &str) -> Result<Arc<UserApiRuntime>> {
+        let info = self.list.lock().unwrap().iter().find(|a| a.id == id).cloned().ok_or_else(|| anyhow!("找不到这个自定义源"))?;
+        let script = inflate(&info.script)?;
+        Ok(Arc::new(UserApiRuntime::start(script, info.meta, tokio::runtime::Handle::current()).await?))
+    }
+
     async fn start_id(&self, id: &str) -> Result<Arc<UserApiRuntime>> {
         if let Some(rt) = self.runtime_of(id) {
             return Ok(rt);
         }
-        let info = self.list.lock().unwrap().iter().find(|a| a.id == id).cloned().ok_or_else(|| anyhow!("找不到这个自定义源"))?;
-        let script = inflate(&info.script)?;
-        match UserApiRuntime::start(script, info.meta, tokio::runtime::Handle::current()).await {
+        match self.launch(id).await {
             Ok(rt) => {
-                let rt = Arc::new(rt);
                 self.runtimes.lock().unwrap().insert(id.to_string(), rt.clone());
+                self.started.lock().unwrap().insert(id.to_string(), SystemTime::now());
                 self.errors.lock().unwrap().remove(id);
                 Ok(rt)
             }

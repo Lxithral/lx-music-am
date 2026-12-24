@@ -81,6 +81,23 @@ export const QUALITY_NAMES: Record<Quality, string> = {
   '128k': '标准 128k', '320k': '高品质 320k', flac: '无损 FLAC', flac24bit: 'Hi-Res 24bit',
 }
 
+/** A song download (crates/lx-service/src/download.rs); `id` is the song's. */
+export interface SongTask {
+  id: string
+  name: string
+  singer: string
+  source: Source
+  pic: string | null
+  state: 'queued' | 'running' | 'done' | 'error'
+  done: number
+  total: number | null
+  path: string | null
+  quality: Quality | null
+  existed: boolean
+  error: string | null
+  tagError: string | null
+}
+
 // ---- Bilibili downloads (bili-dl) ----
 export interface BiliSearchItem {
   bvid: string

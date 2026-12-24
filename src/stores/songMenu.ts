@@ -1,5 +1,7 @@
 import type { Router } from 'vue-router'
 import type { MusicInfo } from '../lib/types'
+import { recommend } from './discover'
+import { downloadSongs } from './download'
 import { addToList, createPlaylist, isLiked, library, removeFromList, toggleLike } from './library'
 import { addToQueue, playNext, playSong } from './player'
 import { openMenu, toast, ui, type MenuItem } from './ui'
@@ -41,11 +43,20 @@ export function songMenu(
       })),
     ],
   })
+  const online = songs.filter(s => s.source !== 'local')
+  if (online.length) items.push({ label: one ? '下载' : `下载 ${online.length} 首`, action: () => void downloadSongs(online) })
   if (opts.listId) {
     items.push({ label: '从列表中移除', danger: true, action: () => removeFromList(opts.listId!, songs.map(s => s.id)) })
   }
   if (one && opts.router) {
     items.push({ divider: true, label: '' })
+    items.push({
+      label: '查找相似歌曲',
+      action: () => {
+        void recommend(one)
+        void opts.router!.push('/discover')
+      },
+    })
     items.push({ label: `搜索「${one.singer.split('、')[0]}」`, action: () => opts.router!.push({ path: '/search', query: { q: one.singer.split('、')[0] } }) })
     if (one.meta.albumName) items.push({ label: `搜索专辑「${one.meta.albumName}」`, action: () => opts.router!.push({ path: '/search', query: { q: one.meta.albumName } }) })
   }

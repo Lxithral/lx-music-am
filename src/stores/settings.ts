@@ -6,6 +6,7 @@ import { debounce } from '../lib/format'
 export interface Settings {
   source: Source
   quality: Quality
+  downloadQuality: Quality
   theme: 'auto' | 'light' | 'dark'
   autoSkip: boolean
   showTranslation: boolean
@@ -21,6 +22,7 @@ export interface Settings {
 export const settings = reactive<Settings>({
   source: 'tx',
   quality: '320k',
+  downloadQuality: '320k',
   theme: 'auto',
   autoSkip: true,
   showTranslation: true,

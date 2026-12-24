@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type {
-  BiliFind, BiliSearchPage, BiliTask, BiliVideo, BoardItem, BoardListResult, LyricInfo, MusicInfo, Quality, SearchResult, SongSource, Source, SongListDetail,
+  BiliFind, BiliSearchPage, BiliTask, BiliVideo, BoardItem, BoardListResult, LyricInfo, MusicInfo, Quality, SearchResult, SongSource, SongTask, Source, SongListDetail,
   SongListPage, SongListSort, TagsResult, UserApiInfo, UserApiStatus,
 } from './types'
 
@@ -118,8 +118,12 @@ export const api = {
   songlistTags: (source: Source) => call<TagsResult>('songlistTags', { source }),
   songlistList: (source: Source, sortId: string, tagId: string, page = 1) => call<SongListPage>('songlistList', { source, sortId, tagId, page }),
   songlistDetail: (source: Source, id: string, page = 1) => call<SongListDetail>('songlistDetail', { source, id, page }),
-  musicUrl: (info: MusicInfo, quality: Quality) =>
-    call<{ url: string; quality: Quality; via?: string; fallback?: boolean }>('musicUrl', { info, quality }),
+  /** `suspect`: this song's last link would not play, so have the next one checked first. */
+  musicUrl: (info: MusicInfo, quality: Quality, suspect = false) =>
+    call<{ url: string; quality: Quality; via?: string; fallback?: boolean }>('musicUrl', { info, quality, suspect }),
+  similarSongs: (info: MusicInfo) => call<MusicInfo[]>('similarSongs', { info }),
+  /** 5 latest, 1 mainland, 6 Hong Kong / Taiwan, 2 western, 4 Korea, 3 Japan. */
+  newSongs: (region: number) => call<MusicInfo[]>('newSongs', { region }),
   /** The cached file for `songId`, else for the first of `others` (copies on other platforms) that has one. */
   audioCached: (songId: string, quality: Quality, others: string[] = []) =>
     call<{ songId: string; key: string; path: string; quality: Quality; mime: string; via?: string | null } | null>('audioCached', {
@@ -141,6 +145,12 @@ export const api = {
   localSong: (path: string) => call<MusicInfo>('localSong', { path }),
   localEditTags: (path: string, name: string, singer: string, album: string) =>
     call<MusicInfo>('localEditTags', { path, name, singer, album }),
+  songDownload: (songs: MusicInfo[], quality: Quality) => call<SongTask[]>('songDownload', { songs, quality }),
+  songTasks: () => call<SongTask[]>('songTasks'),
+  songClearTasks: () => call<SongTask[]>('songClearTasks'),
+  songCancelQueued: () => call<SongTask[]>('songCancelQueued'),
+  songDir: () => call<string>('songDir'),
+  songSetDir: (dir: string) => call<string>('songSetDir', { dir }),
   biliFind: (text: string) => call<BiliFind>('biliFind', { text }),
   biliSearch: (keyword: string, page = 1) => call<BiliSearchPage>('biliSearch', { keyword, page }),
   biliVideo: (bvid: string) => call<BiliVideo>('biliVideo', { bvid }),

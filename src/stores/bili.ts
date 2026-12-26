@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 import { api, pickFolder } from '../lib/api'
 import type { BiliTask } from '../lib/types'
-import { local } from './local'
+import { addLocalFile } from './local'
 import { playList } from './player'
 import { toast } from './ui'
 
@@ -27,21 +27,10 @@ export async function refreshTasks() {
     if (t.state !== 'done' || !t.path || handled.has(t.id)) continue
     handled.add(t.id)
     if (!t.existed) toast(`已下载「${t.title}」`)
-    void addToLocal(t.path)
+    void addLocalFile(t.path)
   }
   if (bili.tasks.some(t => t.state === 'queued' || t.state === 'running')) {
     timer = window.setTimeout(refreshTasks, 600)
-  }
-}
-
-/** Shows a finished download in 本地音乐 without a full rescan. */
-async function addToLocal(path: string) {
-  try {
-    const song = await api.localSong(path)
-    if (local.scanned && !local.songs.some(s => s.id === song.id)) local.songs.push(song)
-    local.dirs = await api.localDirs()
-  } catch {
-    // The next scan picks it up.
   }
 }
 

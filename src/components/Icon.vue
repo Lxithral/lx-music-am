@@ -26,6 +26,7 @@ const P: Record<string, string> = {
   gear: '<circle cx="12" cy="12" r="7" stroke-width="3" stroke-dasharray="2.6 2.9"/><circle cx="12" cy="12" r="5.4"/><circle cx="12" cy="12" r="2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   download: '<path d="M12 4.5v10.8"/><path d="m7.6 11 4.4 4.4 4.4-4.4"/><path d="M5 19.5h14"/>',
+  video: '<rect x="3.6" y="6.8" width="16.8" height="12" rx="2.6"/><path d="m8.6 3.8 2.4 3M15.4 3.8l-2.4 3"/><path fill="currentColor" d="m10.6 10.4 4 2.4-4 2.4z"/>',
   folder: '<path d="M3.6 7.2a1.6 1.6 0 0 1 1.6-1.6h4.2l2 2.2h7.4a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H5.2a1.6 1.6 0 0 1-1.6-1.6z"/>',
   minus: '<path d="M5 12h14"/>',
   check: '<path d="m5 12.5 4.2 4.2L19 7"/>',

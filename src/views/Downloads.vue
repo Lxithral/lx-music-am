@@ -3,13 +3,15 @@ import { computed, ref } from 'vue'
 import { api } from '../lib/api'
 import { QUALITY_NAMES, SOURCE_NAMES } from '../lib/types'
 import type { DownloadTask } from '../lib/types'
-import { activeDownloads, clearDownloads, downloadState, openDownloadFolder, refreshDownloads } from '../stores/download'
+import { activeDownloads, cancelWaitingDownloads, clearDownloads, downloadState, openDownloadFolder, refreshDownloads, waitingDownloads } from '../stores/download'
 import { playList } from '../stores/player'
 import { toast } from '../stores/ui'
+import Cover from '../components/Cover.vue'
 import Icon from '../components/Icon.vue'
 
 const tasks = computed(() => downloadState.tasks)
 const running = computed(() => activeDownloads())
+const waiting = computed(() => waitingDownloads())
 
 type TabId = 'all' | 'running' | 'done' | 'error'
 const tab = ref<TabId>('all')
@@ -70,6 +72,7 @@ async function play(t: DownloadTask) {
     <div class="head">
       <h1 class="page-title">下载管理</h1>
       <div class="actions">
+        <button v-if="waiting" class="pill-btn small ghost" @click="cancelWaitingDownloads()">取消等待中的 {{ waiting }} 首</button>
         <button class="pill-btn small ghost" @click="openDownloadFolder()"><Icon name="folder" :size="14" />下载文件夹</button>
         <button class="pill-btn small ghost" :disabled="running > 0" @click="refreshDownloads()"><Icon name="repeat" :size="14" />刷新</button>
         <button class="pill-btn small ghost" :disabled="!tasks.length" @click="clearDownloads()"><Icon name="trash" :size="14" />清除记录</button>
@@ -89,6 +92,7 @@ async function play(t: DownloadTask) {
     </div>
     <div v-else class="list">
       <div v-for="t in shown" :key="t.id" class="task" :class="t.state">
+        <Cover class="thumb" :src="t.pic" :source="t.source" :px="96" :radius="6" />
         <div class="meta">
           <div class="title">
             <span class="name">{{ t.name }}</span>
@@ -206,6 +210,10 @@ async function play(t: DownloadTask) {
 .task + .task {
   border-top: 1px solid var(--sep);
 }
+.thumb {
+  width: 40px;
+  flex: none;
+}
 .meta {
   flex: 1;
   min-width: 0;
@@ -272,5 +280,4 @@ async function play(t: DownloadTask) {
 .reveal:hover {
   background: var(--fill);
 }
-
 </style>

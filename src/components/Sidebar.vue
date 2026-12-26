@@ -173,6 +173,7 @@ defineExpose({ focus: () => input.value?.focus() })
 
     <nav class="nav">
       <RouterLink to="/" class="item" :class="{ on: isHome }"><Icon name="home" />主页</RouterLink>
+      <RouterLink to="/discover" class="item" active-class="on"><Icon name="sparkle" />发现</RouterLink>
       <Transition name="item-fade">
         <RouterLink v-if="settings.navBrowse" to="/browse" class="item" active-class="on"><Icon name="grid" />歌单广场</RouterLink>
       </Transition>
@@ -185,7 +186,7 @@ defineExpose({ focus: () => input.value?.focus() })
       <RouterLink to="/library/liked" class="item" active-class="on"><Icon name="heart" />我喜欢的音乐</RouterLink>
       <RouterLink to="/library/local" class="item" active-class="on"><Icon name="folder" />本地音乐</RouterLink>
       <Transition name="item-fade">
-        <RouterLink v-if="settings.navBili" to="/library/bili" class="item" active-class="on"><Icon name="download" />B站下载</RouterLink>
+        <RouterLink v-if="settings.navBili" to="/library/bili" class="item" active-class="on"><Icon name="video" />B站下载</RouterLink>
       </Transition>
       <Transition name="item-fade">
         <RouterLink v-if="settings.navDownloads" to="/library/downloads" class="item" active-class="on">

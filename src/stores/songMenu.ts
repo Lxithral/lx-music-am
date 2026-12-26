@@ -1,6 +1,7 @@
 import type { Router } from 'vue-router'
 import type { MusicInfo } from '../lib/types'
 import { api } from '../lib/api'
+import { recommend } from './discover'
 import { addToList, createPlaylist, isLiked, library, moveInList, removeFromList, toggleLike } from './library'
 import { enqueueDownloads } from './download'
 import { addToQueue, playNext, playSong } from './player'
@@ -71,6 +72,13 @@ export function songMenu(
   }
   if (one && opts.router) {
     items.push({ divider: true, label: '' })
+    items.push({
+      label: '查找相似歌曲',
+      action: () => {
+        void recommend(one)
+        void opts.router!.push('/discover')
+      },
+    })
     items.push({ label: `搜索「${one.singer.split('、')[0]}」`, action: () => opts.router!.push({ path: '/search', query: { q: one.singer.split('、')[0] } }) })
     if (one.meta.albumName) items.push({ label: `搜索专辑「${one.meta.albumName}」`, action: () => opts.router!.push({ path: '/search', query: { q: one.meta.albumName } }) })
   }

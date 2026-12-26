@@ -27,7 +27,7 @@ const PRIMARY_TIMEOUT: Duration = Duration::from_secs(30);
 /// For each other source, all qualities and the link check together.
 const FALLBACK_BUDGET: Duration = Duration::from_secs(20);
 
-struct Pick {
+pub(crate) struct Pick {
     pub(crate) url: String,
     pub(crate) quality: String,
     /// The link answered with audio bytes (or was not checked).
@@ -214,8 +214,13 @@ impl Service {
             "musicUrl" => {
                 let info: MusicInfo = arg(&args, "info")?;
                 let quality: String = arg_or(&args, "quality", "320k".to_string());
-                self.music_url(&info, &quality).await
+                self.music_url(&info, &quality, arg_or(&args, "suspect", false)).await
             }
+            "similarSongs" => {
+                let info: MusicInfo = arg(&args, "info")?;
+                to_json(self.similar(&info).await?)
+            }
+            "newSongs" => to_json(lx_tx::new_songs(arg_or(&args, "region", 5u32)).await?),
             "userApiList" => to_json(self.userapis.list()),
             "userApiStatus" => to_json(self.userapis.status()),
             "userApiImport" => {
@@ -245,7 +250,8 @@ impl Service {
             "audioCached" => {
                 let song_id: String = arg(&args, "songId")?;
                 let quality: String = arg_or(&args, "quality", "320k".to_string());
-                match self.audio.lookup(&song_id, &quality) {
+                let others: Vec<String> = arg_or(&args, "others", Vec::new());
+                match self.audio.lookup_any(&song_id, &others, &quality) {
                     Some(h) => to_json(h),
                     None => Ok(Value::Null),
                 }
@@ -398,10 +404,19 @@ impl Service {
             "downloadSongs" => {
                 let songs: Vec<MusicInfo> = arg(&args, "songs")?;
                 let opts: download::Options = arg_or(&args, "opts", download::Options::default());
+                let dir = if opts.dir.trim().is_empty() {
+                    download::default_dir()
+                } else {
+                    std::path::PathBuf::from(opts.dir.trim())
+                };
+                std::fs::create_dir_all(&dir).map_err(|e| anyhow!("建不了下载文件夹 {}：{e}", dir.display()))?;
+                // Downloads play from the local library, which only serves its own folders.
+                self.local.add_dir(&self.store, &dir.to_string_lossy())?;
                 let (enqueued, skipped) = self.download.enqueue(Arc::clone(self), songs, opts);
                 Ok(json!({ "enqueued": enqueued, "skipped": skipped }))
             }
             "downloadTasks" => to_json(self.download.list()),
+            "downloadCancelWaiting" => to_json(self.download.cancel_waiting()),
             "downloadClear" => to_json(self.download.clear()),
             "downloadDefaultDir" => Ok(Value::String(download::default_dir().to_string_lossy().into_owned())),
             "openPath" => {
@@ -424,13 +439,34 @@ impl Service {
     /// there were fallbacks, and `<audio>` may play what the check could not.
     /// The audio streams straight into `<audio>`; a copy goes into the cache in
     /// the background, so nothing waits on a full download.
-    async fn music_url(&self, info: &MusicInfo, want: &str) -> Result<Value> {
-        let (id, p) = self.resolve(info, want).await?;
+    ///
+    /// `suspect`: a link for this song just failed to play, so check the next one
+    /// even when there is no other source.
+    async fn music_url(&self, info: &MusicInfo, want: &str, suspect: bool) -> Result<Value> {
+        let (id, p) = self.resolve(info, want, suspect).await?;
         Ok(self.picked(&id, info, p))
     }
 
-    /// The winning source and its link, without touching the audio cache.
-    pub(crate) async fn resolve(&self, info: &MusicInfo, want: &str) -> Result<(String, Pick)> {
+    /// A link for `info` and the source it came from. When no source has a working
+    /// one, scripts that have been running for a while are started afresh and
+    /// asked once more: some hold a login or session that goes stale while the app
+    /// sits idle, after which every song failed until the app was restarted.
+    /// The winning source and its link are returned without touching the audio cache.
+    pub(crate) async fn resolve(&self, info: &MusicInfo, want: &str, suspect: bool) -> Result<(String, Pick)> {
+        let first = self.resolve_once(info, want, suspect, PRIMARY_TIMEOUT).await;
+        if first.as_ref().is_ok_and(|(_, p)| p.checked) || info.source == "local" {
+            return first;
+        }
+        if !self.userapis.restart_stale(&info.source).await {
+            return first;
+        }
+        match self.resolve_once(info, want, suspect, FALLBACK_BUDGET).await {
+            Ok(r) => Ok(r),
+            Err(e) => first.or(Err(e)),
+        }
+    }
+
+    async fn resolve_once(&self, info: &MusicInfo, want: &str, suspect: bool, timeout: Duration) -> Result<(String, Pick)> {
         if info.source == "local" {
             bail!("本地歌曲不需要播放链接");
         }
@@ -441,9 +477,9 @@ impl Service {
             }
             bail!("已导入的自定义源都不支持这个平台");
         };
-        let check = !rest.is_empty();
-        let (spare, primary_err) = match self.pick_from(first, info, want, PRIMARY_TIMEOUT, check).await {
-            Ok(p) if p.checked => return Ok((first.to_string(), p)),
+        let check = suspect || !rest.is_empty();
+        let (spare, primary_err) = match self.pick_from(first, info, want, timeout, check).await {
+            Ok(p) if p.checked => return Ok((first.clone(), p)),
             Ok(p) => (Some(p), None),
             Err(e) => (None, Some(e)),
         };
@@ -462,13 +498,13 @@ impl Service {
             match r {
                 Ok(p) if p.checked => {
                     self.userapis.note(&format!("首选源没拿到可用链接，已改用「{}」", self.userapis.name_of(id)));
-                    return Ok((id.to_string(), p));
+                    return Ok((id.clone(), p));
                 }
                 Ok(_) | Err(_) => failed += 1,
             }
         }
         if let Some(p) = spare {
-            return Ok((first.to_string(), p));
+            return Ok((first.clone(), p));
         }
         let e = primary_err.unwrap_or_else(|| anyhow!("所有自定义源都没拿到播放链接"));
         if failed > 0 {
@@ -485,7 +521,7 @@ impl Service {
         want: &str,
         use_other: bool,
     ) -> Result<(MusicInfo, String, String)> {
-        let first_err = match self.resolve(info, want).await {
+        let first_err = match self.resolve(info, want, true).await {
             Ok((_, p)) => return Ok((info.clone(), p.url, p.quality)),
             Err(e) => e,
         };
@@ -497,7 +533,7 @@ impl Service {
                 continue;
             }
             let Some(alt) = self.find_same(src, info).await else { continue };
-            if let Ok((_, p)) = self.resolve(&alt, want).await {
+            if let Ok((_, p)) = self.resolve(&alt, want, true).await {
                 return Ok((alt, p.url, p.quality));
             }
         }
@@ -606,6 +642,33 @@ impl Service {
         })
     }
 
+
+    /// Songs like `info`, from QQ Music. A song from elsewhere is looked up there
+    /// first; none if QQ does not have it.
+    async fn similar(&self, info: &MusicInfo) -> Result<Vec<MusicInfo>> {
+        if info.source == "tx" {
+            return lx_tx::similar(info).await;
+        }
+        let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let name = norm(&info.name);
+        let found = lx_tx::search(format!("{} {}", info.name, info.singer).trim(), 1, 5).await?;
+        match found.list.iter().find(|s| norm(&s.name) == name) {
+            Some(s) => lx_tx::similar(s).await,
+            None => Ok(vec![]),
+        }
+    }
+
+    /// The song's cover image, about 800 px wide.
+    pub(crate) async fn cover_bytes(&self, info: &MusicInfo) -> Result<Option<Vec<u8>>> {
+        let url = match info.meta.pic_url.clone().filter(|u| !u.is_empty()) {
+            Some(u) => Some(u),
+            None => on_source!(info.source.as_str(), pic(info))?,
+        };
+        match url {
+            Some(u) => Ok(Some(self.image_sized(&u, Some(&info.source), Some(800)).await?.0)),
+            None => Ok(None),
+        }
+    }
 
     /// Rewrites a cover URL to about `px` when its platform's CDN can size it.
     pub fn sized_pic(source: &str, url: &str, px: u32) -> String {
@@ -773,5 +836,164 @@ fn sniff_image(b: &[u8]) -> &'static str {
         [b'G', b'I', b'F', ..] => "image/gif",
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One second of silence as WAV.
+    fn wav() -> Vec<u8> {
+        let data = vec![0u8; 16_000];
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + data.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend([1, 0, 1, 0]); // PCM, mono
+        b.extend(8000u32.to_le_bytes());
+        b.extend(16_000u32.to_le_bytes());
+        b.extend([2, 0, 16, 0]); // block align, bits
+        b.extend(b"data");
+        b.extend((data.len() as u32).to_le_bytes());
+        b.extend(data);
+        b
+    }
+
+    /// Serves `/song` (WAV), `/cover` (JPEG magic bytes) and 404 for the rest.
+    fn server() -> u16 {
+        let s = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = s.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for r in s.incoming_requests() {
+                let resp = match r.url() {
+                    "/song" => tiny_http::Response::from_data(wav()),
+                    "/cover" => tiny_http::Response::from_data([&[0xFF, 0xD8, 0xFF, 0xE0][..], &[0; 64]].concat()),
+                    _ => tiny_http::Response::from_data(b"gone".to_vec()).with_status_code(404),
+                };
+                let _ = r.respond(resp);
+            }
+        });
+        port
+    }
+
+    /// A service whose only source runs `body` per request (`n` counts them, `kw`
+    /// and `tx` songs only).
+    async fn service(tag: &str, body: &str, stale_after: Duration) -> Arc<Service> {
+        let dir = std::env::temp_dir().join(format!("lx-svc-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut svc = Service::new(dir).unwrap();
+        svc.userapis.stale_after = stale_after;
+        let script = format!(
+            "/**\n * @name t\n */\nconst {{ EVENT_NAMES, on, send }} = globalThis.lx\nlet n = 0\n\
+             on(EVENT_NAMES.request, async ({{ info }}) => {{ n++; const id = info.musicInfo.songmid; {body} }})\n\
+             const s = {{ type: 'music', actions: ['musicUrl'], qualitys: ['320k'] }}\n\
+             send(EVENT_NAMES.inited, {{ sources: {{ kw: s, tx: s }} }})"
+        );
+        let info = svc.userapis.import(&script).await.unwrap();
+        svc.userapis.activate(Some(&info.id)).await;
+        Arc::new(svc)
+    }
+
+    fn song(source: &str, id: &str) -> MusicInfo {
+        let mut m = MusicInfo::online(source, id, "歌", "歌手");
+        m.push_quality("320k", None, None);
+        m
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restarts_a_script_whose_session_expired() {
+        let url = format!("http://127.0.0.1:{}/song", server());
+        // Works once per start, like a login that runs out.
+        let body = format!("if (n > 1) throw new Error('session expired'); return '{url}'");
+        let svc = service("stale", &body, Duration::ZERO).await;
+        for _ in 0..3 {
+            assert_eq!(svc.resolve(&song("kw", "1"), "320k", false).await.unwrap().1.url, url);
+        }
+        // Not while it is freshly started: the song itself is the problem then.
+        let svc = service("fresh", &body, Duration::from_secs(3600)).await;
+        assert!(svc.resolve(&song("kw", "1"), "320k", false).await.is_ok());
+        assert!(svc.resolve(&song("kw", "1"), "320k", false).await.is_err());
+        let _ = std::fs::remove_dir_all(&svc.data_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dead_link_restarts_the_script_only_when_suspect() {
+        let port = server();
+        let body = format!("return 'http://127.0.0.1:{port}/' + (n > 1 ? 'gone' : 'song')");
+        let svc = service("dead", &body, Duration::ZERO).await;
+        let get = |suspect| svc.resolve_owned(song("kw", "1"), suspect);
+        assert!(get(false).await.ends_with("/song"));
+        // A single source's link goes out unchecked, as fast as possible...
+        assert!(get(false).await.ends_with("/gone"));
+        // ...but after it failed to play, the next one is checked.
+        assert!(get(true).await.ends_with("/song"));
+        let _ = std::fs::remove_dir_all(&svc.data_dir);
+    }
+
+    impl Service {
+        async fn resolve_owned(&self, info: MusicInfo, suspect: bool) -> String {
+            self.resolve(&info, "320k", suspect).await.unwrap().1.url
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn downloads_a_song_and_tags_it() {
+        let port = server();
+        let body = format!("if (id === 'bad') throw new Error('no link'); return 'http://127.0.0.1:{port}/song'");
+        let svc = service("dl", &body, Duration::from_secs(3600)).await;
+        let dir = svc.data_dir.join("out");
+        let mut good = song("kw", "good");
+        good.meta.pic_url = Some(format!("http://127.0.0.1:{port}/cover"));
+        good.meta.album_name = "专辑".into();
+        svc.lyric_cache.lock().unwrap().insert(good.id.clone(), lx_core::LyricInfo { lyric: "[00:01.00]词".into(), ..Default::default() });
+
+        let run = |song: MusicInfo, use_other: bool| {
+            let svc = svc.clone();
+            let dir = dir.clone();
+            async move {
+                let opts = json!({
+                    "dir": dir,
+                    "fileName": "singer-name",
+                    "quality": "320k",
+                    "parallel": 1,
+                    "skipExisting": true,
+                    "useOtherSource": use_other,
+                    "saveLyric": true,
+                    "embedPic": true,
+                    "embedLyric": true,
+                });
+                svc.call("downloadSongs", json!({ "songs": [song], "opts": opts })).await.unwrap();
+                for _ in 0..200 {
+                    if let Some(t) = svc.download.list().into_iter().rev().find(|t| matches!(t.state.as_str(), "done" | "error" | "skipped")) {
+                        return t;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                panic!("timed out");
+            }
+        };
+        let t = run(good.clone(), false).await;
+        assert_eq!((t.state.as_str(), t.error.as_str()), ("done", ""));
+        let path = PathBuf::from(&t.path);
+        assert_eq!(path.file_name().unwrap().to_string_lossy(), "歌手 - 歌.wav");
+        let s = local::song_from(&path);
+        assert_eq!((s.name.as_str(), s.singer.as_str(), s.meta.album_name.as_str()), ("歌", "歌手", "专辑"));
+        assert!(s.meta.pic_url.is_some(), "cover embedded");
+        assert_eq!(local::lyric(&path).lyric, "[00:01.00]词");
+        assert!(path.with_extension("lrc").is_file(), "lyric saved beside the audio");
+        // It plays from the local library, and nothing else was left behind.
+        assert!(svc.local.allowed(&path.to_string_lossy()).is_ok());
+        assert!(svc.local.dirs().iter().any(|d| std::path::Path::new(d).ends_with("out")));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "audio + lrc");
+        // Again: the file is already there.
+        let t = run(good, false).await;
+        assert_eq!(t.state, "skipped");
+        // A failed source with no fallback leaves an error and no file behind.
+        let t = run(song("kw", "bad"), false).await;
+        assert_eq!(t.state, "error");
+        assert!(t.error.contains("no link"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&svc.data_dir);
     }
 }

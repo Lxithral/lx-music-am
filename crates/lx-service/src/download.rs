@@ -4,11 +4,11 @@
 //! same without touching the audio cache, then streams the response body to
 //! `~/Music/LX Music AM/下载` (or the folder the user picked).
 
-use crate::{local, Service};
+use crate::{audiocache, local, Service};
 use lx_core::{anyhow, bail, MusicInfo, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What the UI sends: mirrors the download settings.
@@ -61,6 +61,7 @@ pub struct Task {
     pub name: String,
     pub singer: String,
     pub source: String,
+    pub pic: String,
     pub quality: String,
     /// waiting / running / done / error / skipped
     pub state: String,
@@ -73,6 +74,7 @@ pub struct Task {
 struct Job {
     task: Mutex<Task>,
     info: MusicInfo,
+    cancelled: AtomicBool,
 }
 
 impl Job {
@@ -102,6 +104,20 @@ impl Manager {
         self.jobs.lock().unwrap().retain(|j| {
             let t = j.task.lock().unwrap();
             t.state == "waiting" || t.state == "running"
+        });
+        self.list()
+    }
+
+    /// Drops what has not started yet; running downloads finish.
+    pub fn cancel_waiting(&self) -> Vec<Task> {
+        self.jobs.lock().unwrap().retain(|j| {
+            let t = j.task.lock().unwrap();
+            if t.state == "waiting" {
+                j.cancelled.store(true, Ordering::Relaxed);
+                false
+            } else {
+                true
+            }
         });
         self.list()
     }
@@ -138,6 +154,7 @@ impl Manager {
                     name: info.name.clone(),
                     singer: info.singer.clone(),
                     source: info.source.clone(),
+                    pic: info.meta.pic_url.clone().unwrap_or_default(),
                     quality: opts.quality.clone(),
                     state: "waiting".into(),
                     path: String::new(),
@@ -145,7 +162,7 @@ impl Manager {
                     done: 0,
                     total: 0,
                 };
-                let job = Arc::new(Job { task: Mutex::new(task), info });
+                let job = Arc::new(Job { task: Mutex::new(task), info, cancelled: AtomicBool::new(false) });
                 jobs.push(Arc::clone(&job));
                 queued.push(job);
             }
@@ -165,6 +182,9 @@ impl Manager {
                 loop {
                     let i = cursor.fetch_add(1, Ordering::Relaxed);
                     let Some(job) = queued.get(i) else { break };
+                    if job.cancelled.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     run(&svc, job, &opts).await;
                 }
             });
@@ -174,6 +194,9 @@ impl Manager {
 }
 
 async fn run(svc: &Arc<Service>, job: &Job, opts: &Options) {
+    if job.cancelled.load(Ordering::Relaxed) {
+        return;
+    }
     job.update(|t| t.state = "running".into());
     match exec(svc, job, opts).await {
         Ok(state) => job.update(|t| t.state = state.into()),
@@ -184,46 +207,112 @@ async fn run(svc: &Arc<Service>, job: &Job, opts: &Options) {
     }
 }
 
+struct Fetched {
+    song: MusicInfo,
+    quality: String,
+    mime: String,
+    path: PathBuf,
+    from_cache: bool,
+}
+
+async fn fetch_audio(svc: &Arc<Service>, info: &MusicInfo, opts: &Options, dir: &Path, job: &Job) -> Result<Fetched> {
+    if let Some(h) = svc.audio.lookup(&info.id, &opts.quality).filter(|h| h.quality == opts.quality) {
+        return Ok(Fetched {
+            song: info.clone(),
+            quality: h.quality,
+            mime: h.mime,
+            path: PathBuf::from(h.path),
+            from_cache: true,
+        });
+    }
+
+    let temp = dir.join(format!(".{}.part", lx_core::util::md5_hex(&info.id)));
+    let online = async {
+        let (song, url, quality) = svc.download_source(info, &opts.quality, opts.use_other_source).await?;
+        if !audiocache::cacheable_url(&url) {
+            bail!("这个源给的是流媒体链接，不能下载");
+        }
+        let (mime, total) = audiocache::fetch(&url, &temp, |done, total| {
+            job.update(|t| {
+                t.done = done;
+                if let Some(n) = total {
+                    t.total = n;
+                }
+            });
+        })
+        .await?;
+        if total > 0 {
+            job.update(|t| t.total = total);
+        }
+        Ok::<_, lx_core::Error>(Fetched {
+            song,
+            quality,
+            mime: mime.to_string(),
+            path: temp.clone(),
+            from_cache: false,
+        })
+    }
+    .await;
+
+    match online {
+        Ok(f) => Ok(f),
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&temp).await;
+            // Every online copy failed: an earlier cached quality still beats nothing.
+            if let Some(h) = svc.audio.lookup(&info.id, &opts.quality) {
+                return Ok(Fetched {
+                    song: info.clone(),
+                    quality: h.quality,
+                    mime: h.mime,
+                    path: PathBuf::from(h.path),
+                    from_cache: true,
+                });
+            }
+            Err(e)
+        }
+    }
+}
+
 async fn exec(svc: &Arc<Service>, job: &Job, opts: &Options) -> Result<&'static str> {
     let info = &job.info;
-    let (song, url, quality) = svc.download_source(info, &opts.quality, opts.use_other_source).await?;
-    job.update(|t| t.quality = quality.clone());
-
     let dir = if opts.dir.trim().is_empty() { default_dir() } else { PathBuf::from(opts.dir.trim()) };
     tokio::fs::create_dir_all(&dir).await?;
-    let base = file_base(&song, &opts.file_name);
+
     if opts.skip_existing {
-        if let Some(existing) = existing(&dir, &base) {
+        if let Some(existing) = existing(&dir, &file_base(info, &opts.file_name), opts.quality.starts_with("flac")) {
             job.update(|t| t.path = existing.to_string_lossy().into_owned());
             return Ok("skipped");
         }
     }
 
-    let ext = ext_of_url(&url).unwrap_or(if quality.starts_with("flac") { "flac" } else { "m4a" });
-    let dest = dir.join(format!("{base}.{ext}"));
-    let temp = dir.join(format!("{base}.{ext}.part"));
-    job.update(|t| t.path = dest.to_string_lossy().into_owned());
-
-    let resp = lx_core::http::client().get(&url).send().await.map_err(|e| anyhow!("下载失败：{e}"))?;
-    let resp = resp.error_for_status().map_err(|e| anyhow!("下载失败：{e}"))?;
-    let total = resp.content_length().unwrap_or(0);
-    job.update(|t| t.total = total);
-
-    let mut file = tokio::fs::File::create(&temp).await?;
-    let mut body = resp;
-    let mut done = 0u64;
-    while let Some(chunk) = body.chunk().await.map_err(|e| anyhow!("下载中断：{e}"))? {
-        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
-        done += chunk.len() as u64;
-        job.update(|t| t.done = done);
+    let mut fetched = fetch_audio(svc, info, opts, &dir, job).await?;
+    let base = file_base(&fetched.song, &opts.file_name);
+    if opts.skip_existing {
+        if let Some(existing) = existing(&dir, &base, opts.quality.starts_with("flac")) {
+            if !fetched.from_cache {
+                let _ = tokio::fs::remove_file(&fetched.path).await;
+            }
+            job.update(|t| t.path = existing.to_string_lossy().into_owned());
+            return Ok("skipped");
+        }
     }
-    tokio::io::AsyncWriteExt::flush(&mut file).await?;
-    drop(file);
-    tokio::fs::rename(&temp, &dest).await?;
+
+    if fetched.from_cache {
+        let tmp = dir.join(format!(".{}.part", lx_core::util::md5_hex(&info.id)));
+        tokio::fs::copy(&fetched.path, &tmp).await.map_err(|e| anyhow!("写不了下载文件夹：{e}"))?;
+        fetched.path = tmp;
+        fetched.from_cache = false;
+    }
+    let ext = ext_for(&fetched.mime, &fetched.path);
+    let dest = dir.join(format!("{base}.{ext}"));
+    job.update(|t| t.quality = fetched.quality.clone());
 
     // Cover and lyrics are best effort: the audio is already on disk.
     let lyric = if opts.save_lyric || opts.embed_lyric {
-        svc.lyric_for(&song).await.ok().map(|l| l.lxlyric.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&l.lyric).to_string())
+        svc.lyric_for(&fetched.song)
+            .await
+            .ok()
+            .map(|l| l.lxlyric.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&l.lyric).to_string())
     } else {
         None
     };
@@ -234,13 +323,20 @@ async fn exec(svc: &Arc<Service>, job: &Job, opts: &Options) -> Result<&'static 
         }
     }
     if opts.embed_pic || opts.embed_lyric {
-        let pic = if opts.embed_pic { cover_bytes(svc, &song).await } else { None };
+        let pic = if opts.embed_pic { svc.cover_bytes(&fetched.song).await.ok().flatten() } else { None };
         let lrc = if opts.embed_lyric { lyric.filter(|s| !s.trim().is_empty()) } else { None };
-        let (title, artist) = (song.name.clone(), song.singer.clone());
-        let album = Some(song.meta.album_name.clone()).filter(|a| !a.trim().is_empty());
-        let dest2 = dest.clone();
-        let _ = tokio::task::spawn_blocking(move || embed(&dest2, &title, &artist, album.as_deref(), pic, lrc)).await;
+        let (tmp, song) = (fetched.path.clone(), fetched.song.clone());
+        let tag = tokio::task::spawn_blocking(move || local::tag_download(&tmp, &song, pic, lrc.as_deref().unwrap_or(""))).await;
+        if let Ok(Err(e)) = tag {
+            eprintln!("tag download: {e:#}");
+        }
     }
+
+    if let Err(e) = tokio::fs::rename(&fetched.path, &dest).await {
+        let _ = tokio::fs::remove_file(&fetched.path).await;
+        return Err(anyhow!("存不了文件 {}：{e}", dest.display()));
+    }
+    job.update(|t| t.path = dest.to_string_lossy().into_owned());
     Ok("done")
 }
 
@@ -284,63 +380,53 @@ fn clean(s: &str) -> String {
     }
 }
 
-fn existing(dir: &Path, base: &str) -> Option<PathBuf> {
-    local::AUDIO_EXTS.iter().map(|e| dir.join(format!("{base}.{e}"))).find(|p| p.is_file())
+fn existing(dir: &Path, base: &str, lossless: bool) -> Option<PathBuf> {
+    let exts: Vec<&str> = if lossless { vec!["flac"] } else { local::AUDIO_EXTS.to_vec() };
+    exts.iter().map(|e| dir.join(format!("{base}.{e}"))).find(|p| p.is_file())
 }
 
-fn ext_of_url(url: &str) -> Option<&'static str> {
-    let path = url.split(['?', '#']).next().unwrap_or("");
-    let ext = path.rsplit('.').next()?.to_ascii_lowercase();
-    ["mp3", "m4a", "flac", "ogg", "opus", "aac", "wav"].into_iter().find(|e| *e == ext)
+fn ext_for(mime: &str, path: &Path) -> &'static str {
+    match mime {
+        "audio/flac" => "flac",
+        "audio/mp4" => "m4a",
+        "audio/ogg" => "ogg",
+        "audio/wav" => "wav",
+        "audio/webm" => "webm",
+        "audio/mpeg" => "mp3",
+        _ => {
+            // Raw AAC (ADTS) has the same sync bits as MP3, but layer 0.
+            use std::io::Read;
+            let mut b = [0u8; 2];
+            let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok();
+            if read && b[0] == 0xFF && b[1] & 0xF6 == 0xF0 {
+                "aac"
+            } else {
+                "mp3"
+            }
+        }
+    }
 }
 
-async fn cover_bytes(svc: &Service, info: &MusicInfo) -> Option<Vec<u8>> {
-    let url = info.meta.pic_url.as_deref().filter(|u| !u.is_empty())?;
-    svc.image(url).await.ok().map(|(b, _)| b)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn embed(
-    path: &Path,
-    title: &str,
-    artist: &str,
-    album: Option<&str>,
-    pic: Option<Vec<u8>>,
-    lrc: Option<String>,
-) -> Result<()> {
-    use lofty::config::WriteOptions;
-    use lofty::picture::{MimeType, Picture, PictureType};
-    use lofty::prelude::*;
-    use lofty::probe::Probe;
-    use lofty::tag::{ItemKey, Tag, TagType};
+    #[test]
+    fn names() {
+        let song = |singer: &str, name: &str| MusicInfo::online("tx", "1", name, singer);
+        assert_eq!(file_base(&song("歌手", "歌"), "singer-name"), "歌手 - 歌");
+        assert_eq!(file_base(&song("歌手", "歌"), "name-singer"), "歌 - 歌手");
+        assert_eq!(file_base(&song("歌手", "歌"), "name"), "歌");
+        assert_eq!(file_base(&song("", "晴天"), "singer-name"), "未知歌手 - 晴天");
+    }
 
-    let mut tagged = Probe::open(path)?.read()?;
-    if tagged.primary_tag().is_none() {
-        let tag_type = match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-            "flac" => TagType::VorbisComments,
-            "m4a" | "m4b" | "aac" => TagType::Mp4Ilst,
-            _ => TagType::Id3v2,
-        };
-        tagged.insert_tag(Tag::new(tag_type));
+    #[test]
+    fn an_mp3_does_not_stand_in_for_lossless() {
+        let dir = std::env::temp_dir().join(format!("lx-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a - b.mp3"), b"x").unwrap();
+        assert!(existing(&dir, "a - b", false).is_some());
+        assert!(existing(&dir, "a - b", true).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
-    let Some(tag) = tagged.primary_tag_mut() else {
-        bail!("无法写入标签");
-    };
-    tag.set_title(title.to_string());
-    tag.set_artist(artist.to_string());
-    if let Some(a) = album.filter(|a| !a.trim().is_empty()) {
-        tag.set_album(a.to_string());
-    }
-    if let Some(bytes) = pic {
-        let mime = match bytes.as_slice() {
-            [0xFF, 0xD8, ..] => MimeType::Jpeg,
-            [0x89, b'P', b'N', b'G', ..] => MimeType::Png,
-            _ => MimeType::Jpeg,
-        };
-        tag.set_picture(0, Picture::unchecked(bytes).mime_type(mime).pic_type(PictureType::CoverFront).build());
-    }
-    if let Some(text) = lrc {
-        tag.insert_text(ItemKey::UnsyncLyrics, text);
-    }
-    tag.save_to_path(path, WriteOptions::default())?;
-    Ok(())
 }

@@ -12,6 +12,10 @@ export function activeDownloads() {
   return downloadState.tasks.filter(t => t.state === 'waiting' || t.state === 'running').length
 }
 
+export function waitingDownloads() {
+  return downloadState.tasks.filter(t => t.state === 'waiting').length
+}
+
 function stopPolling() {
   if (timer) {
     clearInterval(timer)
@@ -58,6 +62,14 @@ export async function enqueueDownloads(songs: MusicInfo[]) {
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err), 'error', 4000)
     return { enqueued: 0, skipped: 0 }
+  }
+}
+
+export async function cancelWaitingDownloads() {
+  try {
+    downloadState.tasks = await api.downloadCancelWaiting()
+  } catch (err) {
+    toast(err instanceof Error ? err.message : String(err), 'error', 4000)
   }
 }
 

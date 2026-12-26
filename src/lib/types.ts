@@ -98,10 +98,11 @@ export interface DownloadOptions {
 }
 export type DownloadState = 'waiting' | 'running' | 'done' | 'error' | 'skipped'
 export interface DownloadTask {
-  id: string
+  id: number
   name: string
   singer: string
   source: SongSource
+  pic: string
   quality: Quality
   state: DownloadState
   path: string | null

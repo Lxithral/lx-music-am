@@ -7,6 +7,7 @@
 //! cannot ask that server for arbitrary files.
 
 use lofty::config::{ParseOptions, WriteOptions};
+use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
 use lofty::probe::Probe;
 use lofty::tag::Tag;
@@ -381,7 +382,7 @@ pub fn lyric(path: &Path) -> LyricInfo {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .or_else(|| {
             let tf = Probe::open(path).and_then(|p| p.read()).ok()?;
-            tf.tags().iter().find_map(|t| t.get_string(ItemKey::Lyrics).map(str::to_string))
+            tf.tags().iter().find_map(|t| t.get_string(ItemKey::Lyrics).or_else(|| t.get_string(ItemKey::UnsyncLyrics)).map(str::to_string))
         })
         .unwrap_or_default();
     LyricInfo { lyric: text, ..Default::default() }
@@ -390,7 +391,50 @@ pub fn lyric(path: &Path) -> LyricInfo {
 /// Writes title / artist / album into the file's tags. The edit goes to a copy
 /// that then replaces the file, so a failure never leaves it half-written.
 pub fn write_tags(path: &Path, name: &str, singer: &str, album: &str) -> Result<()> {
-    if matches!(ext_of(path).as_str(), "m4a" | "mp4") && !fragments_relative(path)? {
+    edit_tag(path, |tag| set_basics(tag, name, singer, album))
+}
+
+/// Tags a finished download: title / artist / album, cover art and lyrics.
+pub fn tag_download(path: &Path, song: &MusicInfo, cover: Option<Vec<u8>>, lyric: &str) -> Result<()> {
+    let picture = cover.and_then(|b| {
+        let mut p = Picture::from_reader(&mut b.as_slice()).ok()?;
+        p.set_pic_type(PictureType::CoverFront);
+        Some(p)
+    });
+    edit_tag(path, |tag| {
+        set_basics(tag, &song.name, &song.singer, &song.meta.album_name);
+        if let Some(p) = picture {
+            tag.remove_picture_type(PictureType::CoverFront);
+            tag.push_picture(p);
+        }
+        // MP3 tags only know the "unsynchronised" field; players look for LRC there.
+        if !lyric.trim().is_empty() && !tag.insert_text(ItemKey::Lyrics, lyric.to_string()) {
+            tag.insert_text(ItemKey::UnsyncLyrics, lyric.to_string());
+        }
+    })
+}
+
+fn set_basics(tag: &mut Tag, name: &str, singer: &str, album: &str) {
+    let set = |tag: &mut Tag, v: &str, put: fn(&mut Tag, String), del: fn(&mut Tag)| {
+        if v.trim().is_empty() {
+            del(tag)
+        } else {
+            put(tag, v.trim().to_string())
+        }
+    };
+    set(tag, name, Tag::set_title, Tag::remove_title);
+    set(tag, singer, Tag::set_artist, Tag::remove_artist);
+    set(tag, album, Tag::set_album, Tag::remove_album);
+}
+
+fn is_mp4(path: &Path) -> bool {
+    use std::io::Read;
+    let mut b = [0u8; 8];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok() && &b[4..] == b"ftyp"
+}
+
+fn edit_tag(path: &Path, change: impl FnOnce(&mut Tag)) -> Result<()> {
+    if is_mp4(path) && !fragments_relative(path)? {
         bail!("这个文件的结构不适合改标签（分片用的是绝对偏移），改了会损坏它");
     }
     let file_name = path.file_name().ok_or_else(|| anyhow!("无效的路径"))?.to_string_lossy();
@@ -403,16 +447,7 @@ pub fn write_tags(path: &Path, name: &str, singer: &str, album: &str) -> Result<
             tf.insert_tag(Tag::new(tt));
         }
         let tag = tf.tag_mut(tt).ok_or_else(|| anyhow!("这种格式不能写标签"))?;
-        let set = |tag: &mut Tag, v: &str, put: fn(&mut Tag, String), del: fn(&mut Tag)| {
-            if v.trim().is_empty() {
-                del(tag)
-            } else {
-                put(tag, v.trim().to_string())
-            }
-        };
-        set(tag, name, Tag::set_title, Tag::remove_title);
-        set(tag, singer, Tag::set_artist, Tag::remove_artist);
-        set(tag, album, Tag::set_album, Tag::remove_album);
+        change(tag);
         tf.save_to_path(&tmp, WriteOptions::default())?;
         std::fs::rename(&tmp, path)?;
         Ok(())
@@ -529,6 +564,24 @@ mod tests {
                 &["-disposition:v", "attached_pic", out.to_str().unwrap()],
             ]
             .concat()));
+        }
+        // Downloads: cover and lyrics go into every format, and it still decodes.
+        let art = std::fs::read(&jpg).unwrap();
+        for (file, codec) in [("d.mp3", "libmp3lame"), ("d.m4a", "aac"), ("d.flac", "flac")] {
+            let p = dir.join(file);
+            assert!(ffmpeg(&[&src[..], &["-c:a", codec, p.to_str().unwrap()]].concat()));
+            // Tagged under its temporary name, as in a download.
+            let tmp = dir.join(".x.part");
+            std::fs::rename(&p, &tmp).unwrap();
+            let mut song = MusicInfo::online("tx", "1", "歌", "歌手");
+            song.meta.album_name = "专辑".into();
+            tag_download(&tmp, &song, Some(art.clone()), "[00:01.00]词").unwrap();
+            std::fs::rename(&tmp, &p).unwrap();
+            let s = song_from(&p);
+            assert_eq!((s.name.as_str(), s.singer.as_str(), s.meta.album_name.as_str()), ("歌", "歌手", "专辑"));
+            assert_eq!(cover(&p).unwrap().0, art, "{file}");
+            assert_eq!(lyric(&p).lyric, "[00:01.00]词", "{file}");
+            assert!(ffmpeg(&["-i", p.to_str().unwrap(), "-map", "0:a", "-f", "null", "-"]), "{file} decodes");
         }
         std::fs::remove_file(&jpg).unwrap();
         for p in [&art_mp3, &art_m4a] {

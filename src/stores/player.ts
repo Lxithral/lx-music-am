@@ -59,6 +59,12 @@ export function setSleepTimer(minutes: number) {
 }
 
 let loadSeq = 0
+/**
+ * The load that set `audio.src`. While a newer load is still fetching its link,
+ * the element holds the previous song's stream: its 'error' and 'ended' events
+ * are about that song, and acting on them failed or skipped the new one.
+ */
+let srcSeq = 0
 let fails = 0
 /**
  * Where to start a song once its stream loads (restored queue, a seek before the
@@ -72,6 +78,8 @@ let loadedUrlFor = ''
 let refetchedFor = ''
 let cacheKeyFor = ''
 let skipCacheFor = ''
+/** The song whose link last failed to play: its next link gets checked first. */
+let badLinkFor = ''
 /**
  * Which copy of the current song plays: after a failure, the same song from
  * another platform (`song.alts`). The next one is chosen by what has played
@@ -192,11 +200,16 @@ audio.addEventListener('playing', () => {
   fails = 0
   refetchedFor = ''
   skipCacheFor = ''
+  badLinkFor = ''
+  // WebKit only advertises previous/next to the system panel for handlers
+  // registered while the element is already playing, so re-sync here.
+  syncMediaSession()
 })
 audio.addEventListener('pause', () => (player.playing = false))
 audio.addEventListener('waiting', () => (player.loading = true))
 audio.addEventListener('canplay', () => (player.loading = false))
 audio.addEventListener('ended', () => {
+  if (srcSeq !== loadSeq) return
   if (settings.stopAfterCurrent) {
     settings.stopAfterCurrent = false
     audio.pause()
@@ -210,7 +223,7 @@ audio.addEventListener('ended', () => {
   } else next(true)
 })
 audio.addEventListener('error', () => {
-  if (!audio.src || !current.value) return
+  if (!audio.src || !current.value || srcSeq !== loadSeq) return
   const code = audio.error?.code
   const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
   const why =
@@ -222,17 +235,27 @@ audio.addEventListener('error', () => {
         ? '网络错误'
         : '无法播放'
   const song = current.value
-  // A cached file that will not play: drop it and stream the song instead.
   if (cacheKeyFor) {
-    void api.audioCacheDrop(cacheKeyFor)
+    const key = cacheKeyFor
     cacheKeyFor = ''
-    skipCacheFor = song.id
     loadedUrlFor = ''
+    // It played for a while, so the file is fine (the connection dropped, say
+    // during a long pause): open it again where it was, once.
+    if (player.time > 1 && refetchedFor !== song.id) {
+      refetchedFor = song.id
+      setPendingSeek(song.id, player.time)
+      void load(player.index, true)
+      return
+    }
+    // A cached file that will not play: drop it and stream the song instead.
+    void api.audioCacheDrop(key)
+    skipCacheFor = song.id
     setPendingSeek(song.id, player.time > 1 ? player.time : 0)
     void load(player.index, true)
     return
   }
   if (song.source === 'local') return fail(`「${song.name}」${code === 4 ? '格式不支持' : '无法播放'}`)
+  badLinkFor = song.id
   // A long pause can outlive a signed URL: refetch once at the same position.
   // `refetchedFor` stops a loop when the fresh link fails as well.
   if (player.time > 1 && loadedUrlFor === song.id && refetchedFor !== song.id) {
@@ -254,7 +277,8 @@ audio.addEventListener('error', () => {
   })
 })
 
-async function ensureAlts(song: MusicInfo): Promise<void> {
+/** Searches every platform for other copies of `song` and adds them to its `alts`. */
+export async function ensureAlts(song: MusicInfo): Promise<void> {
   try {
     const r = await searchAll(`${song.name} ${song.singer}`.trim(), 1, 20)
     // Search results are merged per song: the other platforms' copies sit in `alts`.
@@ -275,7 +299,9 @@ function fail(msg: string) {
   toast(msg, 'error', 3600)
   fails++
   if (settings.autoSkip && player.queue.length > 1 && fails < Math.min(player.queue.length, 5)) {
-    setTimeout(() => next(true), 1200)
+    // Not if another song was opened (or this one retried) in the meantime.
+    const seq = loadSeq
+    setTimeout(() => seq === loadSeq && !player.playing && next(true), 1200)
   }
 }
 
@@ -378,9 +404,18 @@ async function load(index: number, autoplay = true) {
       src = await localPlaySrc(await api.localSrc(song.meta.songId))
       if (seq !== loadSeq) return
     } else {
-      const pick = altOf(song).pick ?? song
-      const hit = skipCacheFor === song.id ? null : await api.audioCached(pick.id, settings.quality).catch(() => null)
+      const a = altOf(song)
+      // A song that last played from another platform's copy (its own failed)
+      // is cached under that copy's id: look there too before going online.
+      const others = a.pick ? [] : (song.alts ?? []).map(x => x.id)
+      const hit = skipCacheFor === song.id ? null : await api.audioCached((a.pick ?? song).id, settings.quality, others).catch(() => null)
       if (seq !== loadSeq) return
+      const copy = hit && !a.pick ? song.alts?.find(x => x.id === hit.songId) : undefined
+      if (copy) {
+        a.tried.add(copy.id)
+        a.pick = copy
+      }
+      const pick = a.pick ?? song
       src = hit ? await playSrc(hit) : null
       if (hit && src) {
         cacheKeyFor = hit.key
@@ -390,7 +425,7 @@ async function load(index: number, autoplay = true) {
       } else {
         cacheKeyFor = ''
         // Streams straight from the source; the backend caches a copy meanwhile.
-        const got = await api.musicUrl(pick, settings.quality).catch(e => {
+        const got = await api.musicUrl(pick, settings.quality, badLinkFor === song.id).catch(e => {
           notePlayable(pick.source, false)
           throw e
         })
@@ -403,6 +438,7 @@ async function load(index: number, autoplay = true) {
       }
     }
     loadedUrlFor = song.id
+    srcSeq = seq
     audio.src = src
     const t = pendingSeekFor(song.id)
     pendingSeek = null
@@ -573,8 +609,15 @@ export function next(auto = false) {
   void load(i)
 }
 
-export function prev() {
-  if (audio.currentTime > 3) {
+/**
+ * `rewindFirst` is Music.app's habit: past a few seconds, "previous" restarts
+ * the current track instead of moving to the previous one. The in-app buttons
+ * keep it; the system Now Playing controls pass `false` (the Chinese players' habit,
+ * where "previous" always means the previous track).
+ */
+export function prev(rewindFirst = true) {
+  // Restart the song, unless the element still holds the one before it.
+  if (rewindFirst && srcSeq === loadSeq && audio.currentTime > 3) {
     audio.currentTime = 0
     return
   }
@@ -614,9 +657,18 @@ function updateMediaSession(song: MusicInfo) {
   }
 }
 
-if ('mediaSession' in navigator) {
+/**
+ * Pushes our controls to the system Now Playing panel (macOS menu bar / Control
+ * Center, Windows SMTC, GNOME). WebKit ignores handlers registered before the
+ * element became "Now Playing" and then falls back to the ±10s skip commands,
+ * which is why this runs on every `playing` event instead of once at import.
+ * The panel's previous/next always move to the neighbouring track; only the
+ * in-app buttons keep the rewind-first behaviour (see `prev()`).
+ */
+function syncMediaSession() {
+  if (!('mediaSession' in navigator)) return
   const ms = navigator.mediaSession
-  const set = (a: MediaSessionAction, h: MediaSessionActionHandler) => {
+  const set = (a: MediaSessionAction, h: MediaSessionActionHandler | null) => {
     try {
       ms.setActionHandler(a, h)
     } catch {
@@ -626,9 +678,15 @@ if ('mediaSession' in navigator) {
   set('play', () => toggle())
   set('pause', () => audio.pause())
   set('nexttrack', () => next())
-  set('previoustrack', () => prev())
+  set('previoustrack', () => prev(false))
   set('seekto', d => d.seekTime != null && seek(d.seekTime))
+  // Leaving the defaults in place makes the system show rewind/fast-forward
+  // instead of previous/next, so opt out of them explicitly.
+  set('seekbackward', null)
+  set('seekforward', null)
+  if (current.value) updateMediaSession(current.value)
 }
+syncMediaSession()
 
 // ---- persistence -------------------------------------------------------------
 let restored = false

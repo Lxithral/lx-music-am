@@ -29,6 +29,8 @@ pub struct Entry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
+    /// The song (or other-platform copy) the file was cached under.
+    pub song_id: String,
     pub key: String,
     pub path: String,
     pub quality: String,
@@ -121,7 +123,7 @@ fn referer_for(url: &str) -> String {
     parsed.map(|u| format!("{}://{}/", u.scheme(), u.host_str().unwrap_or(""))).unwrap_or_default()
 }
 
-fn cacheable_url(url: &str) -> bool {
+pub fn cacheable_url(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     (u.starts_with("http://") || u.starts_with("https://"))
         && !u.contains(".m3u8")
@@ -208,6 +210,7 @@ impl AudioCache {
             let e = map.get_mut(&key)?;
             e.at = now_secs();
             Hit {
+                song_id: song_id.to_string(),
                 key: key.clone(),
                 path: path.to_string_lossy().into_owned(),
                 quality: e.quality.clone(),
@@ -217,6 +220,12 @@ impl AudioCache {
         };
         self.save_index(&map);
         Some(hit)
+    }
+
+    /// Like `lookup`, then each of `others` in turn: a song that last played from
+    /// another platform's copy is cached under that copy's id.
+    pub fn lookup_any(&self, song_id: &str, others: &[String], want: &str) -> Option<Hit> {
+        std::iter::once(song_id).chain(others.iter().map(String::as_str)).find_map(|id| self.lookup(id, want))
     }
 
     pub fn info(&self) -> (u64, u32) {
@@ -286,72 +295,7 @@ impl AudioCache {
 
     async fn download(&self, key: &str, song_id: &str, quality: &str, url: &str, via: Option<String>) -> Result<()> {
         let tmp = self.path(key).with_extension("part");
-        let referer = referer_for(url);
-        let origin = referer.trim_end_matches('/');
-        let mut resp = lx_core::http::client()
-            .get(url)
-            .header("User-Agent", lx_core::http::UA_DESKTOP)
-            .header("Accept", "*/*")
-            .header("Referer", &referer)
-            .header("Origin", origin)
-            .timeout(Duration::from_secs(300))
-            .send()
-            .await?;
-        if matches!(resp.status().as_u16(), 401 | 403) {
-            resp = lx_core::http::client()
-                .get(url)
-                .header("User-Agent", lx_core::http::UA_DESKTOP)
-                .header("Accept", "*/*")
-                .timeout(Duration::from_secs(300))
-                .send()
-                .await?;
-        }
-        if !resp.status().is_success() {
-            bail!("audio GET {} -> {}", url, resp.status());
-        }
-        let header_ct = resp.headers().get(lx_core::reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        if resp.content_length().is_some_and(|n| n > MAX_FILE) {
-            bail!("audio too large");
-        }
-        // Stream to disk: a FLAC can be tens of MB, and this runs beside playback.
-        let mut file = tokio::fs::File::create(&tmp).await?;
-        let mut total: u64 = 0;
-        let mut mime = "";
-        let written: Result<()> = async {
-            while let Some(chunk) = resp.chunk().await? {
-                if total == 0 {
-                    if matches!(chunk.first(), Some(b'<' | b'{')) {
-                        bail!("audio response is not audio");
-                    }
-                    mime = sniff_audio(&chunk);
-                    if mime == "application/octet-stream" {
-                        if header_ct.starts_with("video/mp4") {
-                            mime = "audio/mp4";
-                        } else if header_ct.starts_with("audio/") {
-                            mime = "audio/mpeg";
-                        } else {
-                            bail!("unrecognised audio");
-                        }
-                    }
-                }
-                total += chunk.len() as u64;
-                if total > MAX_FILE {
-                    bail!("audio too large");
-                }
-                file.write_all(&chunk).await?;
-            }
-            file.flush().await?;
-            if total < MIN_FILE {
-                bail!("audio too small");
-            }
-            Ok(())
-        }
-        .await;
-        drop(file);
-        if let Err(e) = written {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(e);
-        }
+        let (mime, total) = fetch(url, &tmp, |_, _| {}).await?;
         let dest = self.path(key);
         tokio::fs::rename(&tmp, &dest).await?;
         let entry = Entry { song_id: song_id.into(), quality: quality.into(), mime: mime.into(), size: total, at: now_secs(), via };
@@ -371,6 +315,80 @@ impl AudioCache {
         };
         serve_file(&self.path(key), mime, range, head).await
     }
+}
+
+/// Streams `url` into `dest`, reporting (bytes so far, total). Fails, leaving no
+/// file, unless what arrives is audio. Returns its type and size.
+pub async fn fetch(url: &str, dest: &Path, progress: impl Fn(u64, Option<u64>)) -> Result<(&'static str, u64)> {
+    let referer = referer_for(url);
+    let origin = referer.trim_end_matches('/');
+    let mut resp = lx_core::http::client()
+        .get(url)
+        .header("User-Agent", lx_core::http::UA_DESKTOP)
+        .header("Accept", "*/*")
+        .header("Referer", &referer)
+        .header("Origin", origin)
+        .timeout(Duration::from_secs(300))
+        .send()
+        .await?;
+    if matches!(resp.status().as_u16(), 401 | 403) {
+        resp = lx_core::http::client()
+            .get(url)
+            .header("User-Agent", lx_core::http::UA_DESKTOP)
+            .header("Accept", "*/*")
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await?;
+    }
+    if !resp.status().is_success() {
+        bail!("audio GET {} -> {}", url, resp.status());
+    }
+    let header_ct = resp.headers().get(lx_core::reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let expected = resp.content_length();
+    if expected.is_some_and(|n| n > MAX_FILE) {
+        bail!("audio too large");
+    }
+    // Stream to disk: a FLAC can be tens of MB, and this runs beside playback.
+    let mut file = tokio::fs::File::create(dest).await?;
+    let mut total: u64 = 0;
+    let mut mime = "";
+    let written: Result<()> = async {
+        while let Some(chunk) = resp.chunk().await? {
+            if total == 0 {
+                if matches!(chunk.first(), Some(b'<' | b'{')) {
+                    bail!("audio response is not audio");
+                }
+                mime = sniff_audio(&chunk);
+                if mime == "application/octet-stream" {
+                    if header_ct.starts_with("video/mp4") {
+                        mime = "audio/mp4";
+                    } else if header_ct.starts_with("audio/") {
+                        mime = "audio/mpeg";
+                    } else {
+                        bail!("unrecognised audio");
+                    }
+                }
+            }
+            total += chunk.len() as u64;
+            if total > MAX_FILE {
+                bail!("audio too large");
+            }
+            file.write_all(&chunk).await?;
+            progress(total, expected);
+        }
+        file.flush().await?;
+        if total < MIN_FILE {
+            bail!("audio too small");
+        }
+        Ok(())
+    }
+    .await;
+    drop(file);
+    if let Err(e) = written {
+        let _ = tokio::fs::remove_file(dest).await;
+        return Err(e);
+    }
+    Ok((mime, total))
 }
 
 /// Answers a (Range) request for `path`.
@@ -423,6 +441,23 @@ mod tests {
         assert_eq!(parse_range("bytes=500-", 1000), Some((500, 999)));
         assert_eq!(parse_range("bytes=-10", 1000), Some((990, 999)));
         assert_eq!(parse_range("bytes=5-1", 1000), None);
+    }
+
+    #[test]
+    fn finds_a_copy_cached_under_another_platform() {
+        let dir = std::env::temp_dir().join(format!("lx-audiocache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::new(dir.clone()).unwrap();
+        let key = cache_key("kg_1", "320k");
+        std::fs::write(cache.path(&key), b"ID3\x04 fake mp3").unwrap();
+        let entry = Entry { song_id: "kg_1".into(), quality: "320k".into(), mime: "audio/mpeg".into(), size: 15, at: 0, via: None };
+        cache.index.lock().unwrap().insert(key.clone(), entry);
+
+        assert!(cache.lookup("tx_1", "320k").is_none());
+        let hit = cache.lookup_any("tx_1", &["wy_1".into(), "kg_1".into()], "320k").unwrap();
+        assert_eq!((hit.song_id.as_str(), hit.key.as_str()), ("kg_1", key.as_str()));
+        assert!(cache.lookup_any("tx_1", &["wy_1".into()], "320k").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

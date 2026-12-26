@@ -18,6 +18,7 @@ pub const SOURCE: &str = "wy";
 const UA_LINUX: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36";
 const EAPI_BATCH: &str = "https://interface.music.163.com/eapi/batch";
+const EAPI_CLOUDSEARCH: &str = "https://interface.music.163.com/eapi/cloudsearch/pc";
 const EAPI_LYRIC: &str = "https://interface3.music.163.com/eapi/song/lyric/v1";
 /// The search API returns at most 20 songs per page whatever `limit` asks for.
 const SEARCH_PAGE_MAX: u32 = 20;
@@ -162,49 +163,60 @@ async fn song_details(ids: &[String]) -> Result<Vec<MusicInfo>> {
 pub async fn search(keyword: &str, page: u32, limit: u32) -> Result<SearchResult> {
     let page = page.max(1);
     let limit = if limit == 0 { SEARCH_PAGE_MAX } else { limit.min(SEARCH_PAGE_MAX) };
-    // The eapi endpoint returns code 400 for anonymous clients since the server-side
-    // change (upstream LX has the same breakage), so fall back to the older weapi
-    // cloudsearch API, which still answers with `result.songs`.
-    if let Ok(r) = search_eapi(keyword, page, limit).await {
-        return Ok(r);
+    let offset = limit * (page - 1);
+    let found = retry(2, || async {
+        match search_list_page(keyword, offset, limit).await {
+            Ok(r) => Ok(r),
+            // Answers code 400 "搜索结果空" to every keyword for some networks (seen 2026-12).
+            Err(_) => cloud_search(keyword, offset, limit).await,
+        }
+    })
+    .await;
+    if let Ok((list, total)) = found {
+        return Ok(SearchResult { list, all_page: total.div_ceil(limit as u64) as u32, total, limit, source: SOURCE.into() });
     }
+    // Both eapi calls can still fail or answer empty for anonymous clients; the
+    // older weapi cloudsearch API remains as a last resort.
     search_weapi(keyword, page, limit).await
 }
 
-async fn search_eapi(keyword: &str, page: u32, limit: u32) -> Result<SearchResult> {
+/// LX's search call. Returns the songs and the total.
+async fn search_list_page(keyword: &str, offset: u32, limit: u32) -> Result<(Vec<MusicInfo>, u64)> {
     let data = json!({
         "keyword": keyword,
         "needCorrect": "1",
         "channel": "typing",
-        "offset": limit * (page - 1),
+        "offset": offset,
         "scene": "normal",
-        "total": page == 1,
+        "total": offset == 0,
         "limit": limit,
     });
-    let body = retry(3, || async {
-        let b = ok_body(eapi_post(EAPI_BATCH, "/api/search/song/list/page", &data, None).await?, "search")?;
-        if !b["data"].is_object() {
-            bail!("wy search: no data");
-        }
-        Ok(b)
-    })
-    .await?;
-    let list: Vec<MusicInfo> = body["data"]["resources"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|r| {
-                    let song = &r["baseInfo"]["simpleSongData"];
-                    to_music_info(song, song.get("privilege").filter(|p| p.is_object()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let body = ok_body(eapi_post(EAPI_BATCH, "/api/search/song/list/page", &data, None).await?, "search")?;
+    if !body["data"].is_object() {
+        bail!("wy search: no data");
+    }
+    let songs = body["data"]["resources"].as_array().map(|a| a.iter().map(|r| &r["baseInfo"]["simpleSongData"]).collect()).unwrap_or_default();
+    let list = searched(songs);
     if list.is_empty() {
         bail!("wy search(eapi): empty result");
     }
-    let total = body["data"].u("totalCount");
-    Ok(SearchResult { list, all_page: total.div_ceil(limit as u64) as u32, total, limit, source: SOURCE.into() })
+    Ok((list, body["data"].u("totalCount")))
+}
+
+/// The desktop client's older search, same songs in another envelope.
+async fn cloud_search(keyword: &str, offset: u32, limit: u32) -> Result<(Vec<MusicInfo>, u64)> {
+    let data = json!({ "s": keyword, "type": 1, "limit": limit, "offset": offset, "total": true });
+    let body = ok_body(eapi_post(EAPI_CLOUDSEARCH, "/api/cloudsearch/pc", &data, None).await?, "search")?;
+    let songs = body["result"]["songs"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+    let list = searched(songs);
+    if list.is_empty() {
+        bail!("wy search(cloud): empty result");
+    }
+    Ok((list, body["result"].u("songCount")))
+}
+
+fn searched(songs: Vec<&Value>) -> Vec<MusicInfo> {
+    songs.into_iter().filter_map(|s| to_music_info(s, s.get("privilege").filter(|p| p.is_object()))).collect()
 }
 
 async fn search_weapi(keyword: &str, page: u32, limit: u32) -> Result<SearchResult> {

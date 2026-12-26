@@ -132,6 +132,28 @@ async function load(reset: boolean) {
 }
 watch(() => [props.kind, props.source, props.bangid, props.id], () => load(true), { immediate: true })
 
+/** Every song of this page's list: only the pages scrolled to are loaded. Keeps
+ *  going if the user opens another page meanwhile. */
+async function allSongs(): Promise<MusicInfo[]> {
+  const list = [...songs.value]
+  if (!canMore.value) return list
+  const { kind, source, bangid, id } = props
+  const all = total.value
+  let p = page.value
+  try {
+    if (kind === 'playlist') return (await fetchWholeList(source!, decodeURIComponent(id!))).songs
+    while (kind === 'chart' && list.length < all) {
+      p++
+      const r = await cached(`board:${source}:${bangid}:${p}`, () => api.leaderboardList(source!, bangid!, p))
+      if (!r.list.length) break
+      list.push(...r.list)
+    }
+  } catch {
+    /* keep what is loaded */
+  }
+  return list
+}
+
 async function saveToLibrary() {
   const target = saved.value
   let list = online.value.list
@@ -142,6 +164,8 @@ async function saveToLibrary() {
     } catch {
       /* keep what is loaded */
     }
+  } else if (props.kind === 'chart') {
+    list = await allSongs()
   }
   // Already in the library: re-sync it with the latest online content.
   if (target) {
@@ -191,6 +215,9 @@ function more(e: MouseEvent) {
     { label: '全部添加到待播歌单', action: () => addToQueue(songs.value) },
     { label: '下载全部歌曲', action: () => void downloadAll() },
   ]
+  if (!local.value) {
+    items.push({ label: saved.value ? '更新已收藏歌单' : '收藏为我的播放列表', action: () => void saveToLibrary() })
+  }
   if (local.value && !(props.kind === 'recent')) {
     items.push({ label: '导入音乐文件夹到这里', action: () => void importFolder() })
   }
@@ -251,14 +278,13 @@ function more(e: MouseEvent) {
 }
 
 async function downloadAll() {
-  let list = songs.value
-  if (!local.value && props.kind === 'playlist' && props.source && props.id && list.length < total.value) {
-    try {
-      list = (await fetchWholeList(props.source, props.id)).songs
-    } catch {
-      /* keep what is loaded */
-    }
+  const name = title.value
+  const list = (await allSongs()).filter(s => s.source !== 'local')
+  if (!list.length) {
+    toast('没有可下载的歌曲')
+    return
   }
+  if (list.length > 20 && !(await confirmDialog(`下载「${name}」的全部 ${list.length} 首歌？`, { okLabel: '下载' }))) return
   await enqueueDownloads(list)
 }
 

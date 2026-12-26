@@ -37,6 +37,36 @@ export interface MusicInfo {
 }
 
 export interface SearchResult { list: MusicInfo[]; allPage: number; total: number; limit: number; source: Source }
+export interface ArtistItem {
+  id: string
+  name: string
+  pic?: string | null
+  source: Source
+  alias?: string | null
+  desc?: string | null
+  songCount?: number | null
+  albumCount?: number | null
+}
+export interface AlbumItem {
+  id: string
+  name: string
+  pic?: string | null
+  singer: string
+  source: Source
+  publishTime?: string | null
+  songCount?: number | null
+}
+export interface ArtistSearchResult { list: ArtistItem[]; total: number; limit: number; page: number; source: Source }
+export interface AlbumSearchResult { list: AlbumItem[]; total: number; limit: number; page: number; source: Source }
+export interface ArtistDetail {
+  artist: ArtistItem
+  songs: MusicInfo[]
+  albums: AlbumItem[]
+  total: number
+  page: number
+  limit: number
+}
+export interface AlbumDetail { album: AlbumItem; songs: MusicInfo[] }
 export interface LyricInfo { lyric: string; tlyric?: string | null; rlyric?: string | null; lxlyric?: string | null }
 export interface BoardItem { id: string; name: string; bangid: string; pic?: string | null }
 export interface BoardListResult { list: MusicInfo[]; total: number; limit: number; page: number; source: Source }
@@ -95,6 +125,8 @@ export interface DownloadOptions {
   saveLyric: boolean
   embedPic: boolean
   embedLyric: boolean
+  /** Optional sub-folder inside the download directory. */
+  folder: string
 }
 export type DownloadState = 'waiting' | 'running' | 'done' | 'error' | 'skipped'
 export interface DownloadTask {

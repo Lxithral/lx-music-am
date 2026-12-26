@@ -6,7 +6,7 @@ mod crypto;
 mod lyric;
 
 use futures::future::try_join_all;
-use lx_core::http::{client, post_form, ValueExt};
+use lx_core::http::{client, get_json, post_form, ValueExt};
 use lx_core::regex::Regex;
 use lx_core::util::{format_play_count, format_play_time, join_singers, size_format};
 use lx_core::*;
@@ -243,6 +243,147 @@ async fn search_weapi(keyword: &str, page: u32, limit: u32) -> Result<SearchResu
     }
     let total = body["result"].u("songCount");
     Ok(SearchResult { list, all_page: total.div_ceil(limit as u64) as u32, total, limit, source: SOURCE.into() })
+}
+
+// ---------------------------------------------------------------- artist / album
+
+const WEB_HEADERS: [(&str, &str); 2] = [
+    ("Referer", "https://music.163.com/"),
+    ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
+];
+
+async fn web_get(path: &str) -> Result<Value> {
+    let body = get_json(&format!("https://music.163.com{path}"), &WEB_HEADERS).await?;
+    ok_body(body, "web api")
+}
+
+fn date_from_ms(ms: u64) -> Option<String> {
+    (ms > 0).then(|| chrono::DateTime::from_timestamp_millis(ms as i64).map(|d| d.format("%Y-%m-%d").to_string())).flatten()
+}
+
+fn artist_item(a: &Value) -> ArtistItem {
+    let alias = a["alias"]
+        .as_array()
+        .or_else(|| a["alia"].as_array())
+        .map(|x| x.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" / "))
+        .unwrap_or_default();
+    ArtistItem {
+        id: a.s("id"),
+        name: a.s("name"),
+        pic: Some(https(&a.s("picUrl"))).filter(|s| !s.is_empty()),
+        source: SOURCE.into(),
+        alias: (!alias.is_empty()).then_some(alias),
+        desc: Some(a.s("briefDesc")).filter(|s| !s.is_empty()),
+        song_count: Some(a.u("musicSize") + a.u("songSize")).filter(|&n| n > 0),
+        album_count: Some(a.u("albumSize")).filter(|&n| n > 0),
+    }
+}
+
+fn album_item(a: &Value) -> AlbumItem {
+    let mut singer = a["artist"].s("name");
+    if singer.is_empty() {
+        singer = join_singers(a["artists"].as_array().into_iter().flatten().map(|x| x.s("name")));
+    }
+    AlbumItem {
+        id: a.s("id"),
+        name: a.s("name"),
+        pic: Some(https(&a.s("picUrl"))).filter(|s| !s.is_empty()),
+        singer,
+        source: SOURCE.into(),
+        publish_time: date_from_ms(a.u("publishTime")),
+        song_count: Some(a.u("size") as u32).filter(|&n| n > 0),
+    }
+}
+
+/// Artist search (`/api/search/get/web` type 100).
+pub async fn artist_search(keyword: &str, page: u32, limit: u32) -> Result<ArtistSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let offset = limit * (page - 1);
+    let path = format!("/api/search/get/web?s={}&type=100&limit={limit}&offset={offset}", lx_core::urlencoding::encode(keyword));
+    let body = retry(2, || async { web_get(&path).await }).await?;
+    let r = &body["result"];
+    let list = r["artists"].as_array().map(|a| a.iter().map(artist_item).collect()).unwrap_or_default();
+    let total = r.u("artistCount");
+    Ok(ArtistSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Album search (`/api/search/get/web` type 10).
+pub async fn album_search(keyword: &str, page: u32, limit: u32) -> Result<AlbumSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let offset = limit * (page - 1);
+    let path = format!("/api/search/get/web?s={}&type=10&limit={limit}&offset={offset}", lx_core::urlencoding::encode(keyword));
+    let body = retry(2, || async { web_get(&path).await }).await?;
+    let r = &body["result"];
+    let list = r["albums"].as_array().map(|a| a.iter().map(album_item).collect()).unwrap_or_default();
+    let total = r.u("albumCount");
+    Ok(AlbumSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Artist detail: profile, hot songs (paginated) and albums.
+pub async fn artist_detail(id: &str, name: &str, page: u32, limit: u32) -> Result<ArtistDetail> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 30 } else { limit.min(100) };
+    let mut aid = id.to_string();
+    if aid.is_empty() {
+        let found = artist_search(name, 1, 10).await?;
+        aid = found.list.iter().find(|a| a.name == name).or_else(|| found.list.first()).map(|a| a.id.clone()).unwrap_or_default();
+    }
+    if aid.is_empty() {
+        bail!("wy artist detail: no artist id for {name}");
+    }
+    let body = web_get(&format!("/api/v1/artist/{aid}")).await?;
+    let artist = artist_item(&body["artist"]);
+    let hot = body["hotSongs"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let all: Vec<MusicInfo> = hot.iter().filter_map(|s| to_music_info(s, s.get("privilege").filter(|p| p.is_object()))).collect();
+    let total = all.len() as u64;
+    let start = ((page - 1) as usize * limit as usize).min(all.len());
+    let end = (start + limit as usize).min(all.len());
+    let albums = web_get(&format!("/api/artist/albums/{aid}?limit=12&offset=0"))
+        .await
+        .ok()
+        .and_then(|b| b["hotAlbums"].as_array().cloned())
+        .map(|a| a.iter().map(album_item).collect())
+        .unwrap_or_default();
+    Ok(ArtistDetail { artist, songs: all[start..end].to_vec(), albums, total, page, limit })
+}
+
+/// Album detail with its songs.
+pub async fn album_detail(id: &str, name: &str, singer: &str) -> Result<AlbumDetail> {
+    let mut bid = id.to_string();
+    if bid.is_empty() {
+        let found = album_search(name, 1, 10).await?;
+        bid = found
+            .list
+            .iter()
+            .find(|a| a.name == name && (singer.is_empty() || a.singer.contains(singer)))
+            .or_else(|| found.list.first())
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
+    }
+    if !bid.is_empty() {
+        if let Ok(body) = web_get(&format!("/api/v1/album/{bid}")).await {
+            let album = album_item(&body["album"]);
+            let songs = body["songs"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|s| to_music_info(s, s.get("privilege").filter(|p| p.is_object()))).collect())
+                .unwrap_or_default();
+            return Ok(AlbumDetail { album, songs });
+        }
+    }
+    let kw = format!("{name} {singer}").trim().to_string();
+    let res = search(&kw, 1, 50).await?;
+    let songs: Vec<MusicInfo> = res.list.into_iter().filter(|s| s.meta.album_name.contains(name)).collect();
+    let album = AlbumItem {
+        id: bid,
+        name: name.into(),
+        singer: singer.into(),
+        source: SOURCE.into(),
+        pic: songs.first().and_then(|s| s.meta.pic_url.clone()),
+        ..Default::default()
+    };
+    Ok(AlbumDetail { album, songs })
 }
 
 /// Search box suggestions (`name - singer`).

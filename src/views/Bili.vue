@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { api, openExternal } from '../lib/api'
 import type { BiliPage, BiliSearchItem, BiliTask, BiliVideo } from '../lib/types'
 import { bili, changeDir, clearTasks, loadDir, playTask, refreshTasks, startDownload } from '../stores/bili'
 import DlState from '../components/DlState.vue'
 import Icon from '../components/Icon.vue'
+import { toast } from '../stores/ui'
 
 const LINK = /b23\.tv|bili(?:22|23|33|2233)\.cn|bilibili\.com|\b[Bb][Vv]1[0-9A-Za-z]{9}\b/
 
@@ -21,6 +22,25 @@ const pages = ref(0)
 const total = ref(0)
 const more = ref(false)
 let seq = 0
+const streamUrl = ref('')
+const streamTitle = ref('')
+const streamLoading = ref(false)
+const audioEl = ref<HTMLAudioElement | null>(null)
+
+async function preview(item: BiliSearchItem, page = 1) {
+  streamLoading.value = true
+  try {
+    const s = await api.biliAudioUrl(item.bvid, page)
+    streamUrl.value = s.url
+    streamTitle.value = `${s.title}${s.page > 1 ? ` P${s.page}` : ''}`
+    await nextTick()
+    void audioEl.value?.play()
+  } catch (err) {
+    toast(err instanceof Error ? err.message : String(err), 'error', 4000)
+  } finally {
+    streamLoading.value = false
+  }
+}
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const multi = computed(() => (video.value?.pages.length ?? 0) > 1)
@@ -170,6 +190,10 @@ onMounted(() => {
 <template>
   <div class="page">
     <h1 class="page-title">B站下载</h1>
+    <div v-if="streamTitle" class="preview-bar">
+      <span class="ellipsis">{{ streamTitle }}</span>
+      <audio v-if="streamUrl" ref="audioEl" :src="streamUrl" controls />
+    </div>
     <form class="field" :class="{ focused }" @submit.prevent="go">
       <Icon name="search" :size="15" :stroke="2" />
       <input
@@ -208,6 +232,9 @@ onMounted(() => {
               <Icon :name="mainTask?.state === 'done' ? 'play' : 'download'" :size="15" :stroke="2" />{{ mainLabel }}
             </button>
             <button v-else class="pill-btn" @click="downloadAll"><Icon name="download" :size="15" :stroke="2" />全部下载</button>
+            <button class="pill-btn ghost" :disabled="streamLoading" @click="preview({ bvid: video.bvid, title: video.title, author: video.owner, pic: video.pic, duration: video.duration, play: 0 }, video.pages[0]?.page ?? 1)">
+              <span v-if="streamLoading" class="spin" /><Icon v-else name="play" :size="14" />试听
+            </button>
             <button class="round" title="在浏览器中打开" @click="openExternal(`https://www.bilibili.com/video/${video.bvid}`)">
               <Icon name="link" :size="16" />
             </button>
@@ -275,6 +302,23 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+.preview-bar span {
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.preview-bar audio {
+  height: 30px;
+}
 .field {
   display: flex;
   align-items: center;

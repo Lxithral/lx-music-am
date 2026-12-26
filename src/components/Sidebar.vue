@@ -183,6 +183,7 @@ defineExpose({ focus: () => input.value?.focus() })
 
       <div class="group">资料库</div>
       <RouterLink to="/library/recent" class="item" active-class="on"><Icon name="clock" />最近播放</RouterLink>
+      <RouterLink to="/library/stats" class="item" active-class="on"><Icon name="chart" />听歌统计</RouterLink>
       <RouterLink to="/library/liked" class="item" active-class="on"><Icon name="heart" />我喜欢的音乐</RouterLink>
       <RouterLink to="/library/local" class="item" active-class="on"><Icon name="folder" />本地音乐</RouterLink>
       <Transition name="item-fade">

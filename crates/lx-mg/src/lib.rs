@@ -26,6 +26,7 @@ const H5_HEADERS: &[(&str, &str)] = &[("User-Agent", UA_IPHONE), ("Referer", "ht
 const IMG_HOST: &str = "https://d.musicapp.migu.cn";
 
 const SEARCH_URL: &str = "https://jadeite.migu.cn/music_search/v3/search/searchAll?isCorrect=0&isCopyright=1&searchSwitch=%7B%22song%22%3A1%2C%22album%22%3A0%2C%22singer%22%3A0%2C%22tagSong%22%3A1%2C%22mvSong%22%3A0%2C%22bestShow%22%3A1%2C%22songlist%22%3A0%2C%22lyricSong%22%3A0%7D&sort=0&sid=USS";
+const JADEITE: &str = "https://jadeite.migu.cn/music_search/v3/search/searchAll?isCorrect=0&isCopyright=1&sort=0&sid=USS";
 const SONGLIST_SEARCH_URL: &str = "https://jadeite.migu.cn/music_search/v3/search/searchAll?isCorrect=1&isCopyright=1&searchSwitch=%7B%22song%22%3A0%2C%22album%22%3A0%2C%22singer%22%3A0%2C%22tagSong%22%3A0%2C%22mvSong%22%3A0%2C%22bestShow%22%3A0%2C%22songlist%22%3A1%2C%22lyricSong%22%3A0%7D&sort=0&sid=USS";
 const BOARD_LIMIT: u32 = 200;
 const LIST_LIMIT: u32 = 30;
@@ -236,6 +237,152 @@ pub async fn search(keyword: &str, page: u32, limit: u32) -> Result<SearchResult
         limit,
         source: SOURCE.into(),
     })
+}
+
+// ---------------------------------------------------------------- artist / album
+
+async fn jadeite(keyword: &str, page: u32, limit: u32, search_switch: &str) -> Result<Value> {
+    let url = format!(
+        "{JADEITE}&searchSwitch={}&pageSize={limit}&text={}&pageNo={}",
+        urlencoding::encode(search_switch),
+        urlencoding::encode(keyword),
+        page.max(1)
+    );
+    let time = now_ms().to_string();
+    let (sign, device_id) = signature(&time, keyword);
+    let hdrs = [
+        ("uiVersion", "A_music_3.6.1"),
+        ("deviceId", device_id),
+        ("timestamp", time.as_str()),
+        ("sign", sign.as_str()),
+        ("channel", "0146921"),
+        ("User-Agent", UA_ANDROID),
+    ];
+    get_ok(&url, &hdrs).await
+}
+
+fn pick_img(items: Option<&Vec<Value>>) -> Option<String> {
+    items
+        .and_then(|a| a.iter().max_by_key(|i| i.s("imgSizeType")))
+        .and_then(|i| abs_img(&i.s("img")))
+}
+
+fn artist_matches(field: &str, name: &str) -> bool {
+    let n = name.trim();
+    if n.is_empty() {
+        return true;
+    }
+    field.split(['&', '/', '、', ',', '，']).any(|p| {
+        let p = p.trim();
+        !p.is_empty() && (p == n || p.contains(n) || n.contains(p))
+    })
+}
+
+/// Singer search (`searchSwitch.singer`).
+pub async fn artist_search(keyword: &str, page: u32, limit: u32) -> Result<ArtistSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let sw = r#"{"song":0,"album":0,"singer":1,"tagSong":0,"mvSong":0,"bestShow":0,"songlist":0,"lyricSong":0}"#;
+    let body = jadeite(keyword, page, limit, sw).await.context("mg artist search")?;
+    let data = &body["singerResultData"];
+    let total = data.u("totalCount");
+    let list: Vec<ArtistItem> = data["result"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| {
+                    let id = vstr(&v["id"]);
+                    (!id.is_empty()).then(|| ArtistItem {
+                        id,
+                        name: v.s("name"),
+                        pic: pick_img(v["singerPicUrl"].as_array()),
+                        source: SOURCE.into(),
+                        alias: None,
+                        desc: None,
+                        song_count: Some(v.u("songCount")).filter(|&n| n > 0),
+                        album_count: Some(v.u("albumCount")).filter(|&n| n > 0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ArtistSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Album search (`searchSwitch.album`).
+pub async fn album_search(keyword: &str, page: u32, limit: u32) -> Result<AlbumSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let sw = r#"{"song":0,"album":1,"singer":0,"tagSong":0,"mvSong":0,"bestShow":0,"songlist":0,"lyricSong":0}"#;
+    let body = jadeite(keyword, page, limit, sw).await.context("mg album search")?;
+    let data = &body["albumResultData"];
+    let total = data.u("totalCount");
+    let list: Vec<AlbumItem> = data["result"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| {
+                    let id = vstr(&v["id"]);
+                    (!id.is_empty()).then(|| AlbumItem {
+                        id,
+                        name: v.s("name"),
+                        pic: pick_img(v["imgItems"].as_array()),
+                        singer: v.s("singer"),
+                        source: SOURCE.into(),
+                        publish_time: Some(v.s("publishDate")).filter(|s| !s.is_empty()),
+                        song_count: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(AlbumSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Singer profile, songs and albums.
+pub async fn artist_detail(id: &str, name: &str, page: u32, limit: u32) -> Result<ArtistDetail> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 30 } else { limit.min(100) };
+    let found = artist_search(name, 1, 10).await?;
+    let artist = found
+        .list
+        .iter()
+        .find(|a| (!id.is_empty() && a.id == id) || a.name == name)
+        .or_else(|| found.list.first())
+        .cloned()
+        .unwrap_or_else(|| ArtistItem { id: id.into(), name: name.into(), source: SOURCE.into(), ..Default::default() });
+    let artist_name = if artist.name.is_empty() { name.to_string() } else { artist.name.clone() };
+    let res = search(&artist_name, page, limit).await?;
+    let songs: Vec<MusicInfo> = res.list.into_iter().filter(|s| artist_matches(&s.singer, &artist_name)).collect();
+    let total = songs.len() as u64;
+    let albums: Vec<AlbumItem> = album_search(&artist_name, 1, 12)
+        .await
+        .map(|r| r.list.into_iter().filter(|a| artist_matches(&a.singer, &artist_name)).collect())
+        .unwrap_or_default();
+    Ok(ArtistDetail { artist, songs, albums, total, page, limit })
+}
+
+/// Album detail with its songs.
+pub async fn album_detail(id: &str, name: &str, singer: &str) -> Result<AlbumDetail> {
+    let kw = format!("{name} {singer}").trim().to_string();
+    let mut songs: Vec<MusicInfo> = search(&kw, 1, 50).await.map(|r| r.list.into_iter().filter(|s| s.meta.album_name.contains(name)).collect()).unwrap_or_default();
+    if songs.is_empty() {
+        songs = search(name, 1, 50).await.map(|r| r.list.into_iter().filter(|s| s.meta.album_name.contains(name)).collect()).unwrap_or_default();
+    }
+    let album = album_search(name, 1, 10)
+        .await
+        .ok()
+        .and_then(|r| r.list.into_iter().find(|a| (!id.is_empty() && a.id == id) || (a.name == name && (singer.is_empty() || a.singer.contains(singer)))))
+        .unwrap_or_else(|| AlbumItem {
+            id: id.into(),
+            name: name.into(),
+            singer: singer.into(),
+            pic: songs.first().and_then(|s| s.meta.pic_url.clone()),
+            source: SOURCE.into(),
+            song_count: Some(songs.len() as u32),
+            ..Default::default()
+        });
+    Ok(AlbumDetail { album, songs })
 }
 
 /// Search box suggestions (LX disabled its dead v3 endpoint; this is the music.migu.cn v5 one).

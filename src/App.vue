@@ -16,6 +16,9 @@ import SoundEffects from './components/SoundEffects.vue'
 import ImportPlaylist from './components/ImportPlaylist.vue'
 import EditInfo from './components/EditInfo.vue'
 import Icon from './components/Icon.vue'
+import DesktopLyric from './components/DesktopLyric.vue'
+import MiniPlayer from './components/MiniPlayer.vue'
+import CommandPalette from './components/CommandPalette.vue'
 import { ui } from './stores/ui'
 import { settings } from './stores/settings'
 import { installSoftHotkeys, syncGlobalHotkeys } from './lib/hotkeys'
@@ -103,6 +106,12 @@ onMounted(() => {
   )
   window.addEventListener('blur', () => document.documentElement.classList.add('window-blurred'))
   window.addEventListener('focus', () => document.documentElement.classList.remove('window-blurred'))
+  window.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault()
+      ui.commandPalette = !ui.commandPalette
+    }
+  })
   window.addEventListener('contextmenu', blockNativeMenu)
   // Tauri keeps rendering the webview while the window is minimised or hidden;
   // flag it so the ambient cover animation can stop instead of burning GPU.
@@ -158,6 +167,9 @@ onUnmounted(() => {
     <SoundEffects />
     <ImportPlaylist />
     <EditInfo />
+    <DesktopLyric />
+    <MiniPlayer />
+    <CommandPalette />
     <Transition name="drop">
       <div v-if="dragActive" class="drop-overlay">
         <div class="drop-card">

@@ -397,6 +397,40 @@ const EN: Record<string, string> = {
   反馈弹簧: 'Feedback spring',
 }
 
+/** Converts Simplified Chinese to Traditional Chinese for the zh-TW UI. */
+const S2T: [RegExp, string][] = [
+  [/音乐/g, '音樂'],
+  [/搜索/g, '搜尋'],
+  [/歌单/g, '歌單'],
+  [/专辑/g, '專輯'],
+  [/歌手/g, '歌手'],
+  [/下载/g, '下載'],
+  [/喜欢/g, '喜歡'],
+  [/播放/g, '播放'],
+  [/暂停/g, '暫停'],
+  [/停止/g, '停止'],
+  [/设置/g, '設定'],
+  [/界面/g, '介面'],
+  [/本地/g, '本地'],
+  [/文件/g, '檔案'],
+  [/创建/g, '建立'],
+  [/复制/g, '複製'],
+  [/删除/g, '刪除'],
+  [/重命名/g, '重新命名'],
+  [/列表/g, '清單'],
+  [/播放器/g, '播放器'],
+  [/歌词/g, '歌詞'],
+  [/歌曲/g, '歌曲'],
+  [/队列/g, '待播清單'],
+  [/统计/g, '統計'],
+]
+
+function toTraditional(text: string): string {
+  let out = text
+  for (const [re, v] of S2T) out = out.replace(re, v)
+  return out
+}
+
 const isOne = (n: string) => Number(n.replace(/,/g, '')) === 1
 const count = (n: string, one: string, many = `${one}s`) => `${n} ${isOne(n) ? one : many}`
 const songs = (n: string) => count(n, 'song')
@@ -510,6 +544,12 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
 
 const ATTRS = ['placeholder', 'title', 'aria-label']
 
+function dictionaryFor(lang: typeof settings.language): ((key: string) => string | null) {
+  if (lang === 'zh-TW') return k => toTraditional(k)
+  if (lang === 'en') return k => translateKey(k)
+  return () => null
+}
+
 export function translateKey(key: string): string | null {
   const hit = EN[key]
   if (hit) return hit
@@ -534,6 +574,11 @@ function trText(node: Text) {
     key = key.slice(prefix.length).trimStart()
   }
   const out = translateKey(key)
+  if (settings.language === 'zh-TW') {
+    const tr = toTraditional(key)
+    if (tr !== key) node.nodeValue = raw.replace(key, tr)
+    return
+  }
   if (out === null || out === key) return
   node.nodeValue = raw.replace(prefix + key, prefix + out)
 }

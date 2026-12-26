@@ -41,7 +41,7 @@ export async function refreshDownloads() {
   if (activeDownloads()) ensurePolling()
 }
 
-export async function enqueueDownloads(songs: MusicInfo[]) {
+export async function enqueueDownloads(songs: MusicInfo[], folder = '') {
   if (!songs.length) return { enqueued: 0, skipped: 0 }
   try {
     const r = await api.downloadSongs(songs, {
@@ -54,6 +54,7 @@ export async function enqueueDownloads(songs: MusicInfo[]) {
       saveLyric: settings.downloadSaveLyric,
       embedPic: settings.downloadEmbedPic,
       embedLyric: settings.downloadEmbedLyric,
+      folder,
     })
     await refreshDownloads()
     if (r.enqueued) toast(`已加入下载队列：${r.enqueued} 首${r.skipped ? `，跳过 ${r.skipped} 首已存在` : ''}`)
@@ -80,6 +81,20 @@ export async function clearDownloads() {
     toast(err instanceof Error ? err.message : String(err), 'error', 4000)
   }
   stopPolling()
+}
+
+/** Retries one failed task by re-enqueuing its song. */
+export async function retryDownload(task: DownloadTask) {
+  await enqueueDownloads([
+    {
+      id: `${task.source}_${task.name}`,
+      name: task.name,
+      singer: task.singer,
+      source: task.source,
+      interval: null,
+      meta: { songId: '', albumName: '', picUrl: task.pic, qualitys: [], _qualitys: {} },
+    },
+  ])
 }
 
 export async function openDownloadFolder() {

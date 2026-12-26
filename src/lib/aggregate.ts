@@ -1,5 +1,5 @@
 import { api } from './api'
-import type { MusicInfo, SearchResult, SongListItem, SongSource, Source } from './types'
+import type { AlbumItem, ArtistItem, MusicInfo, SearchResult, SongListItem, SongSource, Source } from './types'
 import { SOURCES } from './types'
 import { parseInterval } from './format'
 import { userApiState } from '../stores/userapi'
@@ -192,6 +192,64 @@ export async function searchPlaylistsAll(
     list: ok.flatMap(r => r.list),
     allPage: Math.max(1, ...ok.map(r => Math.ceil(r.total / (r.limit || limit)))),
     total: Math.max(0, ...ok.map(r => r.total)),
+  }
+}
+
+/** Artist search across every platform, interleaved and de-duplicated per platform. */
+export async function searchArtistsAll(
+  keyword: string,
+  page = 1,
+  limit = 20,
+): Promise<{ list: ArtistItem[]; allPage: number; total: number }> {
+  const settled = await Promise.allSettled(SOURCES.map(s => api.artistSearch(s, keyword, page, limit)))
+  const ok = settled
+    .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof api.artistSearch>>> => r.status === 'fulfilled')
+    .map(r => r.value)
+  if (!ok.length) {
+    const err = settled.find(r => r.status === 'rejected') as PromiseRejectedResult | undefined
+    throw err?.reason instanceof Error ? err.reason : new Error('搜索失败')
+  }
+  const seen = new Set<string>()
+  const list: ArtistItem[] = []
+  for (const a of interleave(ok.map(r => r.list))) {
+    const k = `${a.source}:${a.id}`
+    if (!a.id || seen.has(k)) continue
+    seen.add(k)
+    list.push(a)
+  }
+  return {
+    list,
+    allPage: Math.max(1, ...ok.map(r => Math.ceil((r.total || 0) / (r.limit || limit)) || 1)),
+    total: Math.max(0, ...ok.map(r => r.total || 0)),
+  }
+}
+
+/** Album search across every platform, interleaved and de-duplicated per platform. */
+export async function searchAlbumsAll(
+  keyword: string,
+  page = 1,
+  limit = 20,
+): Promise<{ list: AlbumItem[]; allPage: number; total: number }> {
+  const settled = await Promise.allSettled(SOURCES.map(s => api.albumSearch(s, keyword, page, limit)))
+  const ok = settled
+    .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof api.albumSearch>>> => r.status === 'fulfilled')
+    .map(r => r.value)
+  if (!ok.length) {
+    const err = settled.find(r => r.status === 'rejected') as PromiseRejectedResult | undefined
+    throw err?.reason instanceof Error ? err.reason : new Error('搜索失败')
+  }
+  const seen = new Set<string>()
+  const list: AlbumItem[] = []
+  for (const a of interleave(ok.map(r => r.list))) {
+    const k = `${a.source}:${a.id}`
+    if (!a.id || seen.has(k)) continue
+    seen.add(k)
+    list.push(a)
+  }
+  return {
+    list,
+    allPage: Math.max(1, ...ok.map(r => Math.ceil((r.total || 0) / (r.limit || limit)) || 1)),
+    total: Math.max(0, ...ok.map(r => r.total || 0)),
   }
 }
 

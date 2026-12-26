@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { api } from '../lib/api'
 import { QUALITY_NAMES, SOURCE_NAMES } from '../lib/types'
 import type { DownloadTask } from '../lib/types'
-import { activeDownloads, cancelWaitingDownloads, clearDownloads, downloadState, openDownloadFolder, refreshDownloads, waitingDownloads } from '../stores/download'
+import { activeDownloads, cancelWaitingDownloads, clearDownloads, downloadState, openDownloadFolder, refreshDownloads, retryDownload, waitingDownloads } from '../stores/download'
 import { playList } from '../stores/player'
 import { toast } from '../stores/ui'
 import Cover from '../components/Cover.vue'
@@ -111,6 +111,7 @@ async function play(t: DownloadTask) {
           <button class="reveal" title="播放" @click="play(t)"><Icon name="play" :size="15" /></button>
           <button class="reveal" title="在文件夹中显示" @click="reveal(t)"><Icon name="folder" :size="15" /></button>
         </template>
+        <button v-if="t.state === 'error'" class="reveal" title="重试" @click="retryDownload(t)"><Icon name="refresh" :size="15" /></button>
       </div>
     </div>
   </div>

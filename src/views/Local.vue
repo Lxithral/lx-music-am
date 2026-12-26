@@ -1,16 +1,50 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { addLocalDir, local, removeLocalDir, scanLocal } from '../stores/local'
 import { playList, shufflePlay } from '../stores/player'
+import { ui } from '../stores/ui'
 import SongTable from '../components/SongTable.vue'
 import Icon from '../components/Icon.vue'
 
 const filter = ref('')
+const mode = ref<'songs' | 'artists' | 'albums'>('songs')
+const router = useRouter()
 const songs = computed(() => {
   const q = filter.value.trim().toLowerCase()
   if (!q) return local.songs
   return local.songs.filter(s => `${s.name} ${s.singer} ${s.meta.albumName}`.toLowerCase().includes(q))
 })
+const artistGroups = computed(() => {
+  const map = new Map<string, typeof local.songs>()
+  for (const s of songs.value) {
+    const key = s.singer.trim() || '未知歌手'
+    const arr = map.get(key) ?? []
+    arr.push(s)
+    map.set(key, arr)
+  }
+  return [...map.entries()].map(([name, list]) => ({ key: `artist:${name}`, name, list, sub: `${list.length} 首` })).sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
+})
+const albumGroups = computed(() => {
+  const map = new Map<string, typeof local.songs>()
+  for (const s of songs.value) {
+    const key = s.meta.albumName?.trim() || '未知专辑'
+    const arr = map.get(key) ?? []
+    arr.push(s)
+    map.set(key, arr)
+  }
+  return [...map.entries()].map(([name, list]) => ({ key: `album:${name}`, name, list, sub: `${list.length} 首 · ${list[0]?.singer ?? ''}` })).sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
+})
+const groups = computed(() => (mode.value === 'artists' ? artistGroups.value : albumGroups.value))
+
+function openGroup(group: { name: string; list: typeof local.songs }) {
+  void ui.confirm
+  if (mode.value === 'artists') {
+    void router.push({ path: `/artist/local/`, query: { name: group.name } })
+    return
+  }
+  void router.push({ path: '/library/local', query: { album: group.name } })
+}
 const short = (dir: string) => dir.replace(/^\/Users\/[^/]+/, '~')
 
 onMounted(() => {
@@ -29,6 +63,11 @@ onMounted(() => {
         <span v-if="local.scanning" class="spin" />重新扫描
       </button>
       <input v-if="local.songs.length" v-model="filter" class="filter" placeholder="筛选歌名、歌手、专辑" spellcheck="false" />
+      <div v-if="local.songs.length" class="modes">
+        <button :class="{ on: mode === 'songs' }" @click="mode = 'songs'">歌曲</button>
+        <button :class="{ on: mode === 'artists' }" @click="mode = 'artists'">歌手</button>
+        <button :class="{ on: mode === 'albums' }" @click="mode = 'albums'">专辑</button>
+      </div>
     </div>
     <div v-if="local.dirs.length" class="dirs">
       <span v-for="d in local.dirs" :key="d" class="dir" :title="d">
@@ -38,7 +77,13 @@ onMounted(() => {
       <span class="count">{{ local.songs.length }} 首</span>
     </div>
 
-    <SongTable v-if="songs.length" :songs="songs" />
+    <SongTable v-if="mode === 'songs' && songs.length" :songs="songs" />
+    <div v-else-if="mode !== 'songs' && groups.length" class="groups">
+      <button v-for="g in groups" :key="g.key" class="group-card" @click="openGroup(g)">
+        <div class="g-name ellipsis">{{ g.name }}</div>
+        <div class="g-sub ellipsis">{{ g.sub }}</div>
+      </button>
+    </div>
     <div v-else-if="local.error" class="empty"><b>扫描出错了</b>{{ local.error }}</div>
     <div v-else-if="local.scanning" class="empty"><span class="spin" /></div>
     <div v-else-if="!local.dirs.length" class="empty">
@@ -74,6 +119,46 @@ onMounted(() => {
 }
 .filter:focus {
   border-color: var(--accent);
+}
+.modes {
+  display: flex;
+  gap: 6px;
+}
+.modes button {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.modes button.on {
+  background: var(--accent);
+  color: #fff;
+}
+.groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+.group-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--fill);
+  text-align: left;
+}
+.group-card:hover {
+  background: var(--fill-strong);
+}
+.g-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+.g-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-3);
 }
 .dirs {
   display: flex;

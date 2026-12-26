@@ -6,6 +6,7 @@ import { debounce, parseInterval } from '../lib/format'
 import type { LyricInfo, MusicInfo, Quality } from '../lib/types'
 import { settings } from './settings'
 import { addRecent } from './library'
+import { reportPlay, reportProgress, reportStop } from './stats'
 import { toast } from './ui'
 
 export const audio = new Audio()
@@ -111,7 +112,24 @@ async function switchCopy(song: MusicInfo): Promise<boolean> {
 const history: number[] = []
 
 audio.volume = settings.volume
-watch(() => settings.volume, v => (audio.volume = Math.min(1, Math.max(0, v))))
+let volumeTarget = settings.volume
+let fadeTimer: number | undefined
+function fadeTo(value: number, ms = settings.crossfade * 1000) {
+  volumeTarget = Math.min(1, Math.max(0, value))
+  window.clearInterval(fadeTimer)
+  if (ms <= 50) {
+    audio.volume = volumeTarget
+    return
+  }
+  const from = audio.volume
+  const t0 = Date.now()
+  fadeTimer = window.setInterval(() => {
+    const k = Math.min(1, (Date.now() - t0) / ms)
+    audio.volume = from + (volumeTarget - from) * k
+    if (k >= 1) window.clearInterval(fadeTimer)
+  }, 20)
+}
+watch(() => settings.volume, v => fadeTo(v))
 
 function applyPlaybackRate() {
   const rate = Math.min(2, Math.max(0.5, settings.playbackRate || 1))
@@ -182,6 +200,7 @@ watch(() => settings.taskbarProgress, v => { if (!v) void taskbarProgress('none'
 
 audio.addEventListener('timeupdate', () => {
   player.time = audio.currentTime
+  reportProgress(audio.currentTime)
   const nowMs = Date.now()
   if (nowMs - lastTaskbar > 1000) {
     lastTaskbar = nowMs
@@ -204,12 +223,17 @@ audio.addEventListener('playing', () => {
   // WebKit only advertises previous/next to the system panel for handlers
   // registered while the element is already playing, so re-sync here.
   syncMediaSession()
+  if (current.value) reportPlay(current.value)
 })
-audio.addEventListener('pause', () => (player.playing = false))
+audio.addEventListener('pause', () => {
+  if (current.value) reportStop(current.value, 'skip')
+  player.playing = false
+})
 audio.addEventListener('waiting', () => (player.loading = true))
 audio.addEventListener('canplay', () => (player.loading = false))
 audio.addEventListener('ended', () => {
   if (srcSeq !== loadSeq) return
+  if (current.value) reportStop(current.value, 'ended')
   if (settings.stopAfterCurrent) {
     settings.stopAfterCurrent = false
     audio.pause()
@@ -447,7 +471,9 @@ async function load(index: number, autoplay = true) {
       // otherwise the listener would fire for that song instead.
       audio.addEventListener('loadedmetadata', () => seq === loadSeq && (audio.currentTime = t), { once: true })
     }
+    if (settings.crossfade > 0) fadeTo(0, 0)
     await audio.play()
+    if (settings.crossfade > 0) fadeTo(settings.volume, settings.crossfade * 1000)
     addRecent(song)
   } catch (e) {
     if (seq !== loadSeq) return

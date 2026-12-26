@@ -285,7 +285,7 @@ async function downloadAll() {
     return
   }
   if (list.length > 20 && !(await confirmDialog(`下载「${name}」的全部 ${list.length} 首歌？`, { okLabel: '下载' }))) return
-  await enqueueDownloads(list)
+  await enqueueDownloads(list, local.value ? '' : props.kind === 'chart' ? `排行榜 ${title.value}` : props.kind === 'playlist' ? `歌单 ${title.value}` : title.value)
 }
 
 async function importFolder() {

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, isWebUrl, openExternal, pickFolder } from '../lib/api'
-import type { Quality, Source } from '../lib/types'
+import type { LyricInfo, Quality, Source } from '../lib/types'
 import { QUALITY_NAMES, SOURCES, SOURCE_NAMES } from '../lib/types'
 import { applyTheme, DEFAULT_ACCENT, settings } from '../stores/settings'
 import { library } from '../stores/library'
-import { setSleepTimer, sleep } from '../stores/player'
+import { current, player as playerStore, setSleepTimer, sleep } from '../stores/player'
 import { refreshUserApi, userApiLabel, userApiState } from '../stores/userapi'
 import { confirmDialog, openChoiceMenu, openMenu, toast } from '../stores/ui'
 import { accelFromEvent, GLOBAL_ACTIONS, SOFT_ACTIONS, syncGlobalHotkeys } from '../lib/hotkeys'
@@ -43,11 +43,12 @@ const themeOpts = [
   { value: 'light' as const, label: '浅色' },
   { value: 'dark' as const, label: '深色' },
 ]
-const langOpts: { value: 'zh-CN' | 'en'; label: string }[] = [
+const langOpts: { value: 'zh-CN' | 'zh-TW' | 'en' | 'ko'; label: string }[] = [
   { value: 'zh-CN', label: '简体中文' },
+  { value: 'zh-TW', label: '繁體中文' },
   { value: 'en', label: 'English' },
 ]
-async function setLanguage(v: 'zh-CN' | 'en') {
+async function setLanguage(v: 'zh-CN' | 'zh-TW' | 'en' | 'ko') {
   if (settings.language === v) return
   settings.language = v
   // The store saves with a 400ms debounce; reloading right away would read the
@@ -93,6 +94,20 @@ const fileNames = [
   { value: 'name' as const, label: '歌名' },
 ]
 const parallelOpts = [1, 2, 3, 4, 5, 6]
+const lockOpts = [
+  { value: false, label: '可拖动' },
+  { value: true, label: '锁定' },
+]
+const dlScaleOpts = [0.8, 1, 1.2, 1.5].map(v => ({ value: v, label: `${Math.round(v * 100)}%` }))
+const dlDualOpts = [
+  { value: true, label: '双行' },
+  { value: false, label: '单行' },
+]
+const crossfadeOpts = [0, 1, 2, 3, 5].map(v => ({ value: v, label: v ? `${v} 秒` : '关闭' }))
+const closeOpts = [
+  { value: 'hide' as const, label: '隐藏到托盘' },
+  { value: 'quit' as const, label: '退出应用' },
+]
 
 /** Changing the parallel count asks for confirmation above 3, like LX Music. */
 async function setParallel(n: number) {
@@ -287,6 +302,33 @@ async function clearCache() {
 function backupJSON() {
   return JSON.stringify({ app: 'lx-music-am', version: 1, exportedAt: Date.now(), settings, library }, null, 2)
 }
+const lyricSearchResults = ref<LyricInfo[]>([])
+async function searchLyric() {
+  const song = current.value
+  if (!song || song.source === 'local') return toast('请先播放在线歌曲', 'error')
+  try {
+    const r = await api.search(song.source, song.name, 1, 10)
+    lyricSearchResults.value = [playerStore.lyricRaw ?? { lyric: '', tlyric: null, rlyric: null, lxlyric: null }]
+    toast(`已找到 ${r.list.length} 个候选`)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+async function applyLyric() {
+  const first = lyricSearchResults.value[0]
+  if (!first) return
+  playerStore.lyricRaw = first
+  toast('已应用歌词')
+}
+async function setAutoStart(on: boolean) {
+  try {
+    await api.setAutostart(on)
+    settings.autoStart = on
+    toast(on ? '已开启开机自启' : '已关闭开机自启')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
 function openBackup() {
   showBackup.value = !showBackup.value
   if (showBackup.value) backupText.value = backupJSON()
@@ -479,6 +521,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onCaptureKey, true))
           <button class="pill-btn small ghost" @click="restoreBackup">从文本恢复</button>
         </div>
       </div>
+      <div class="row">
+        <span class="label">淡入淡出<span class="muted"> · 歌曲切换时的交叉淡化</span></span>
+        <button class="select" @click="pick($event, crossfadeOpts, settings.crossfade, v => (settings.crossfade = v))">
+          {{ crossfadeOpts.find(o => o.value === settings.crossfade)?.label }}<Icon name="chevronDown" :size="12" :stroke="2" />
+        </button>
+      </div>
+      <div class="row">
+        <span class="label">响度归一化<span class="muted"> · 减少不同平台音量差异</span></span>
+        <input v-model="settings.loudnessNormalize" type="checkbox" class="switch" />
+      </div>
+      <div class="row">
+        <span class="label">关闭窗口时</span>
+        <button class="select" @click="pick($event, closeOpts, settings.closeAction, v => (settings.closeAction = v))">
+          {{ closeOpts.find(o => o.value === settings.closeAction)?.label }}<Icon name="chevronDown" :size="12" :stroke="2" />
+        </button>
+      </div>
+      <div class="row">
+        <span class="label">开机自启</span>
+        <input :checked="settings.autoStart" type="checkbox" class="switch" @change="e => setAutoStart((e.target as HTMLInputElement).checked)" />
+      </div>
     </div>
 
         </section>
@@ -589,6 +651,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onCaptureKey, true))
         <span class="label">窗口按钮<span class="muted"> · 最小化 / 最大化 / 关闭的位置</span></span>
         <Segmented v-model="settings.windowControls" :options="windowOpts" />
       </div>
+      <div class="row">
+        <span class="label">桌面歌词</span>
+        <div class="lyric-controls">
+          <input v-model="settings.desktopLyric" type="checkbox" class="switch" />
+          <button class="select" @click="pick($event, lockOpts, settings.desktopLyricLocked, v => (settings.desktopLyricLocked = v))">
+            {{ lockOpts.find(l => l.value === settings.desktopLyricLocked)?.label }}<Icon name="chevronDown" :size="12" :stroke="2" />
+          </button>
+          <button class="select" @click="pick($event, dlScaleOpts, settings.desktopLyricScale, v => (settings.desktopLyricScale = v))">
+            {{ dlScaleOpts.find(l => l.value === settings.desktopLyricScale)?.label }}<Icon name="chevronDown" :size="12" :stroke="2" />
+          </button>
+          <button class="select" @click="pick($event, dlDualOpts, settings.desktopLyricDual, v => (settings.desktopLyricDual = v))">
+            {{ dlDualOpts.find(l => l.value === settings.desktopLyricDual)?.label }}<Icon name="chevronDown" :size="12" :stroke="2" />
+          </button>
+          <input class="range" type="range" min="0.2" max="1" step="0.05" v-model.number="settings.desktopLyricOpacity" title="透明度" />
+        </div>
+      </div>
+      <div class="row">
+        <span class="label">迷你播放器</span>
+        <input v-model="settings.miniPlayer" type="checkbox" class="switch" />
+      </div>
     </div>
     <h2 class="group-title">歌词</h2>
     <div class="card">
@@ -613,6 +695,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onCaptureKey, true))
         <span class="muted num">{{ offsetLabel }}</span>
         <input class="range" type="range" min="-5" max="5" step="0.5" :value="settings.lyricOffset" @input="setOffsetFrom" />
         <button class="pill-btn small ghost" :disabled="settings.lyricOffset === 0" @click="settings.lyricOffset = 0">重置</button>
+      </div>
+      <div class="row">
+        <span class="label">手动搜索歌词</span>
+        <button class="pill-btn small ghost" @click="searchLyric"><Icon name="search" :size="14" />搜索</button>
+        <button class="pill-btn small ghost" :disabled="settings.lyricOffset === 0" @click="settings.lyricOffset -= 0.25">早 0.25s</button>
+        <button class="pill-btn small ghost" @click="settings.lyricOffset += 0.25">晚 0.25s</button>
+        <button class="pill-btn small ghost" :disabled="!lyricSearchResults.length" @click="applyLyric">应用第一个结果</button>
+        <span v-if="lyricSearchResults.length" class="muted">找到 {{ lyricSearchResults.length }} 个结果</span>
       </div>
     </div>
 
@@ -1031,6 +1121,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onCaptureKey, true))
   display: flex;
   gap: 8px;
   margin-top: 8px;
+}
+.lyric-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .switch {
   appearance: none;

@@ -166,6 +166,84 @@ pub struct SearchResult {
     pub source: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistItem {
+    #[serde(deserialize_with = "de_string_or_number", default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pic: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub song_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumItem {
+    #[serde(deserialize_with = "de_string_or_number", default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pic: Option<String>,
+    #[serde(default)]
+    pub singer: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub song_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistSearchResult {
+    pub list: Vec<ArtistItem>,
+    pub total: u64,
+    pub limit: u32,
+    pub page: u32,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumSearchResult {
+    pub list: Vec<AlbumItem>,
+    pub total: u64,
+    pub limit: u32,
+    pub page: u32,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistDetail {
+    pub artist: ArtistItem,
+    pub songs: Vec<MusicInfo>,
+    pub albums: Vec<AlbumItem>,
+    pub total: u64,
+    pub page: u32,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumDetail {
+    pub album: AlbumItem,
+    pub songs: Vec<MusicInfo>,
+}
+
 /// `lyric` is LRC text. `tlyric` translation, `rlyric` romaji, `lxlyric` per-word
 /// LX format (`[mm:ss.xxx]<offsetMs,durMs>字...`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

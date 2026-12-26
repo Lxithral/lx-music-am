@@ -37,6 +37,8 @@ export const ui = reactive({
   prompt: null as null | PromptRequest,
   importList: false,
   soundEffect: false,
+  /** 命令面板。 */
+  commandPalette: false,
   /** The local song whose info dialog is open. */
   editSong: null as MusicInfo | null,
 })

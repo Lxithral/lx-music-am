@@ -79,8 +79,20 @@ export function songMenu(
         void opts.router!.push('/discover')
       },
     })
-    items.push({ label: `搜索「${one.singer.split('、')[0]}」`, action: () => opts.router!.push({ path: '/search', query: { q: one.singer.split('、')[0] } }) })
-    if (one.meta.albumName) items.push({ label: `搜索专辑「${one.meta.albumName}」`, action: () => opts.router!.push({ path: '/search', query: { q: one.meta.albumName } }) })
+    items.push({
+      label: `查看歌手「${one.singer.split('、')[0]}」`,
+      action: () => opts.router!.push({ path: `/artist/${one.source}/`, query: { name: one.singer.split('、')[0] } }),
+    })
+    if (one.meta.albumName) {
+      items.push({
+        label: `查看专辑「${one.meta.albumName}」`,
+        action: () =>
+          opts.router!.push({
+            path: `/album/${one.source}/`,
+            query: { name: one.meta.albumName, singer: one.singer.split('、')[0] },
+          }),
+      })
+    }
   }
   if (one?.source === 'local') {
     items.push({ divider: true, label: '' })

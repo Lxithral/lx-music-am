@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import type {
   BiliFind, BiliSearchPage, BiliTask, BiliVideo, BoardItem, BoardListResult, LyricInfo, MusicInfo, Quality, SearchResult, SongSource, Source, SongListDetail,
   DownloadOptions, DownloadTask, SongListPage, SongListSort, TagsResult, UserApiInfo, UserApiStatus,
+  ArtistSearchResult, AlbumSearchResult, ArtistDetail, AlbumDetail,
 } from './types'
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -109,6 +110,11 @@ export const api = {
   search: (source: Source, keyword: string, page = 1, limit = 30) => call<SearchResult>('search', { source, keyword, page, limit }),
   tipSearch: (source: Source, keyword: string) => call<string[]>('tipSearch', { source, keyword }),
   hotSearch: (source: Source) => call<string[]>('hotSearch', { source }),
+  artistSearch: (source: Source, keyword: string, page = 1, limit = 20) => call<ArtistSearchResult>('artistSearch', { source, keyword, page, limit }),
+  albumSearch: (source: Source, keyword: string, page = 1, limit = 20) => call<AlbumSearchResult>('albumSearch', { source, keyword, page, limit }),
+  artistDetail: (source: Source, id: string, name: string, page = 1, limit = 30) =>
+    call<ArtistDetail>('artistDetail', { source, id, name, page, limit }),
+  albumDetail: (source: Source, id: string, name: string, singer: string) => call<AlbumDetail>('albumDetail', { source, id, name, singer }),
   lyric: (info: MusicInfo) => call<LyricInfo>('lyric', { info }),
   pic: (info: MusicInfo) => call<string | null>('pic', { info }),
   resizePic: (source: SongSource, url: string, px = 600) => call<string>('resizePic', { source, url, px }),
@@ -160,6 +166,8 @@ export const api = {
   biliFind: (text: string) => call<BiliFind>('biliFind', { text }),
   biliSearch: (keyword: string, page = 1) => call<BiliSearchPage>('biliSearch', { keyword, page }),
   biliVideo: (bvid: string) => call<BiliVideo>('biliVideo', { bvid }),
+  biliAudioUrl: (bvid: string, page = 1) =>
+    call<{ url: string; label: string; title: string; owner: string; pic: string; page: number; duration: number }>('biliAudioUrl', { bvid, page }),
   biliDownload: (bvid: string, pages: number[] = []) => call<BiliTask[]>('biliDownload', { bvid, pages }),
   biliTasks: () => call<BiliTask[]>('biliTasks'),
   biliClearTasks: () => call<BiliTask[]>('biliClearTasks'),
@@ -173,6 +181,7 @@ export const api = {
   userApiActivate: (id: string | null) => call<UserApiStatus>('userApiActivate', { id }),
   storeGet: <T>(key: string) => call<T | null>('storeGet', { key }),
   storeSet: (key: string, value: unknown) => call<boolean>('storeSet', { key, value }),
+  setAutostart: (enable: boolean) => call<boolean>('setAutostart', { enable }),
 }
 
 /** Tiny in-memory cache for browse pages so going back is instant. */

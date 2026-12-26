@@ -175,6 +175,187 @@ fn search_item(v: &Value) -> MusicInfo {
     m
 }
 
+// ---------------------------------------------------------------- artist / album
+
+fn search_url(keyword: &str, page: u32, limit: u32, kind: &str) -> String {
+    format!(
+        "http://search.kuwo.cn/r.s?client=kt&all={}&pn={}&rn={limit}&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1\
+         &show_copyright_off=1&newver=1&{kind}&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1",
+        url_encode(keyword),
+        page.max(1) - 1,
+    )
+}
+
+fn artist_item(v: &Value) -> ArtistItem {
+    let pic_path = v.s("PICPATH");
+    let pic = (!pic_path.is_empty())
+        .then(|| https_pic(&format!("http://img1.kuwo.cn/star/starheads/{}", pic_path.trim_start_matches('/'))))
+        .filter(|s| !s.is_empty());
+    ArtistItem {
+        id: v.s("ARTISTID"),
+        name: decode_name(&v.s("ARTIST")),
+        pic,
+        source: SOURCE.into(),
+        alias: Some(v.s("AARTIST")).filter(|s| !s.is_empty()),
+        desc: Some(v.s("desc")).filter(|s| !s.is_empty()),
+        song_count: Some(v.u("SONGNUM")).filter(|&n| n > 0),
+        album_count: Some(v.u("ALBUMNUM")).filter(|&n| n > 0),
+    }
+}
+
+fn album_from_song(v: &Value) -> Option<AlbumItem> {
+    let name = decode_name(&v.s("ALBUM"));
+    if name.is_empty() || name == "未知专辑" {
+        return None;
+    }
+    let id = decode_name(&v.s("ALBUMID"));
+    Some(AlbumItem {
+        id: if id.is_empty() { name.clone() } else { id },
+        name,
+        singer: singer(&v.s("ARTIST")),
+        pic: album_pic_short(&v.s("web_albumpic_short")),
+        source: SOURCE.into(),
+        ..Default::default()
+    })
+}
+
+fn artist_matches(field: &str, name: &str) -> bool {
+    let n = name.trim();
+    if n.is_empty() {
+        return true;
+    }
+    field.split(['&', '/', '、', ',', '，']).any(|p| {
+        let p = p.trim();
+        !p.is_empty() && (p == n || p.contains(n) || n.contains(p))
+    })
+}
+
+/// Artist search (`ft=artist`).
+pub async fn artist_search(keyword: &str, page: u32, limit: u32) -> Result<ArtistSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let body = get_json(&search_url(keyword, page, limit, "ft=artist"), &[]).await.context("kw artist search")?;
+    let list: Vec<ArtistItem> = body["abslist"].as_array().map(|a| a.iter().map(artist_item).collect()).unwrap_or_default();
+    let total = body.u("TOTAL");
+    Ok(ArtistSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Album search; Kuwo returns album-matching songs (`st=album`), grouped by album id.
+pub async fn album_search(keyword: &str, page: u32, limit: u32) -> Result<AlbumSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let fetch = limit.saturating_mul(4).max(20);
+    let mut seen = HashSet::new();
+    let mut list = Vec::new();
+    if let Ok(body) = get_json(&search_url(keyword, page, fetch, "st=album"), &[]).await {
+        for v in body["abslist"].as_array().into_iter().flatten() {
+            if let Some(a) = album_from_song(v) {
+                if seen.insert(a.id.clone()) {
+                    list.push(a);
+                }
+            }
+        }
+    }
+    if list.is_empty() {
+        if let Ok(body) = get_json(&search_url(keyword, page, fetch, "ft=music"), &[]).await {
+            for v in body["abslist"].as_array().into_iter().flatten() {
+                if let Some(a) = album_from_song(v) {
+                    if seen.insert(a.id.clone()) {
+                        list.push(a);
+                    }
+                }
+            }
+        }
+    }
+    list.truncate(limit as usize);
+    let total = list.len() as u64;
+    Ok(AlbumSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Artist profile, songs and albums.
+pub async fn artist_detail(id: &str, name: &str, page: u32, limit: u32) -> Result<ArtistDetail> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 30 } else { limit.min(100) };
+    let found = get_json(&search_url(name, 1, 10, "ft=artist"), &[]).await.ok();
+    let raw = found
+        .as_ref()
+        .and_then(|b| b["abslist"].as_array())
+        .and_then(|a| {
+            a.iter()
+                .find(|v| !id.is_empty() && v.s("ARTISTID") == id)
+                .or_else(|| a.iter().find(|v| decode_name(&v.s("ARTIST")) == name))
+                .or_else(|| a.first())
+        })
+        .cloned();
+    let artist = raw
+        .as_ref()
+        .map(artist_item)
+        .unwrap_or_else(|| ArtistItem { id: id.into(), name: name.into(), source: SOURCE.into(), ..Default::default() });
+    let artist_name = if artist.name.is_empty() { name.to_string() } else { artist.name.clone() };
+    let body = get_json(&search_url(&artist_name, page, limit, "ft=music"), &[]).await.context("kw artist songs")?;
+    let mut songs = Vec::new();
+    for v in body["abslist"].as_array().into_iter().flatten() {
+        if artist_matches(&v.s("ARTIST"), &artist_name) {
+            songs.push(search_item(v));
+        }
+    }
+    let mut albums = Vec::new();
+    let mut seen = HashSet::new();
+    if let Ok(ab) = get_json(&search_url(&artist_name, 1, 100, "st=album"), &[]).await {
+        for v in ab["abslist"].as_array().into_iter().flatten() {
+            if !artist_matches(&v.s("ARTIST"), &artist_name) {
+                continue;
+            }
+            if let Some(al) = album_from_song(v) {
+                if seen.insert(al.id.clone()) {
+                    albums.push(al);
+                }
+            }
+        }
+    }
+    albums.truncate(12);
+    let total = body.u("TOTAL");
+    Ok(ArtistDetail { artist, songs, albums, total, page, limit })
+}
+
+/// Album's songs, grouped by album.
+pub async fn album_songs(id: &str, name: &str, singer: &str) -> Result<AlbumDetail> {
+    let body = get_json(&search_url(name, 1, 100, "st=album"), &[]).await.context("kw album songs")?;
+    let mut songs = Vec::new();
+    let mut pic = None;
+    for v in body["abslist"].as_array().into_iter().flatten() {
+        let album = decode_name(&v.s("ALBUM"));
+        let album_id = decode_name(&v.s("ALBUMID"));
+        let by_id = !id.is_empty() && album_id == id;
+        let by_name = album == name && (singer.is_empty() || artist_matches(&v.s("ARTIST"), singer));
+        if by_id || by_name {
+            if pic.is_none() {
+                pic = album_pic_short(&v.s("web_albumpic_short"));
+            }
+            songs.push(search_item(v));
+        }
+    }
+    if songs.is_empty() {
+        let kw = format!("{name} {singer}").trim().to_string();
+        let body = get_json(&search_url(&kw, 1, 50, "ft=music"), &[]).await?;
+        for v in body["abslist"].as_array().into_iter().flatten() {
+            if decode_name(&v.s("ALBUM")).contains(name) {
+                songs.push(search_item(v));
+            }
+        }
+    }
+    let album = AlbumItem {
+        id: id.into(),
+        name: name.into(),
+        singer: singer.into(),
+        pic: pic.or_else(|| songs.first().and_then(|s| s.meta.pic_url.clone())),
+        source: SOURCE.into(),
+        song_count: Some(songs.len() as u32),
+        ..Default::default()
+    };
+    Ok(AlbumDetail { album, songs })
+}
+
 /// Search box suggestions.
 pub async fn tip_search(keyword: &str) -> Result<Vec<String>> {
     let url = format!(

@@ -108,6 +108,26 @@ export interface Settings {
   globalHotkeyMap: Record<string, string>
   /** 均衡器、环境混响、3D 环绕与升降调（对齐洛雪音乐）。 */
   soundEffect: SoundEffectSettings
+  /** 桌面歌词显示。 */
+  desktopLyric: boolean
+  /** 桌面歌词锁定（鼠标穿透）。 */
+  desktopLyricLocked: boolean
+  /** 桌面歌词字号倍数。 */
+  desktopLyricScale: number
+  /** 桌面歌词透明度（0.2-1）。 */
+  desktopLyricOpacity: number
+  /** 桌面歌词单行/双行。 */
+  desktopLyricDual: boolean
+  /** 迷你播放器显示。 */
+  miniPlayer: boolean
+  /** 播放淡入淡出秒数。 */
+  crossfade: number
+  /** 响度归一化。 */
+  loudnessNormalize: boolean
+  /** 关闭窗口行为。 */
+  closeAction: 'hide' | 'quit'
+  /** 开机自启。 */
+  autoStart: boolean
 }
 
 export const DEFAULT_ACCENT = '#fa2d48'
@@ -174,6 +194,16 @@ export const settings = reactive<Settings>({
   globalHotkeys: false,
   globalHotkeyMap: {},
   soundEffect: defaultSoundEffect(),
+  desktopLyric: false,
+  desktopLyricLocked: false,
+  desktopLyricScale: 1,
+  desktopLyricOpacity: 1,
+  desktopLyricDual: true,
+  miniPlayer: false,
+  crossfade: 0,
+  loudnessNormalize: false,
+  closeAction: 'hide',
+  autoStart: false,
 })
 
 let loaded = false

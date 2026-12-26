@@ -305,6 +305,177 @@ pub async fn hot_search() -> Result<Vec<String>> {
         .collect())
 }
 
+// ---------------------------------------------------------------- artist / album
+
+const MOBILE: &str = "http://mobilecdn.kugou.com/api/v3";
+const MOBILE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+fn mobile_song(item: &Value, fallback_singer: &str, pic: Option<String>) -> MusicInfo {
+    let filename = decode_name(&item.s("filename"));
+    let (singer, name) = match filename.split_once(" - ") {
+        Some((s, n)) => (s.trim().to_string(), n.trim().to_string()),
+        None => (fallback_singer.to_string(), filename),
+    };
+    let q = |ty, size: &str, hash: &str| Quality(ty, item.u(size), item.s(hash));
+    song(
+        RawSong {
+            song_id: item.s("audio_id"),
+            hash: item.s("hash"),
+            name,
+            singer,
+            album: item.s("album_name"),
+            album_id: item.s("album_id"),
+            album_audio_id: item.s("album_audio_id"),
+            secs: item.u("duration"),
+            pic,
+        },
+        [
+            q("128k", "filesize", "hash"),
+            q("320k", "320filesize", "320hash"),
+            q("flac", "sqfilesize", "sqhash"),
+            q("flac24bit", "filesize_super", "hash_super"),
+        ],
+    )
+}
+
+fn mobile_album(v: &Value) -> AlbumItem {
+    AlbumItem {
+        id: v.s("albumid"),
+        name: decode_name(&v.s("albumname")),
+        singer: decode_name(&v.s("singername")),
+        pic: cover(&v.s("imgurl")).or_else(|| cover(&v.s("pic"))),
+        source: SOURCE.into(),
+        publish_time: Some(v.s("publishtime")).filter(|s| !s.is_empty()).map(|s| s.chars().take(10).collect()),
+        song_count: Some(v.u("songcount") as u32).filter(|&n| n > 0),
+    }
+}
+
+/// Singer search.
+pub async fn artist_search(keyword: &str, page: u32, limit: u32) -> Result<ArtistSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let url = format!(
+        "{MOBILE}/search/singer?format=json&keyword={}&page={page}&pagesize={limit}",
+        urlencoding::encode(keyword)
+    );
+    let body = get_json(&url, &[("User-Agent", MOBILE_UA)]).await.context("kg singer search")?;
+    let list: Vec<ArtistItem> = body["data"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| {
+                    let id = v.s("singerid");
+                    (!id.is_empty()).then(|| ArtistItem {
+                        id,
+                        name: decode_name(&v.s("singername")),
+                        source: SOURCE.into(),
+                        ..Default::default()
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let total = list.len() as u64;
+    Ok(ArtistSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Album search.
+pub async fn album_search(keyword: &str, page: u32, limit: u32) -> Result<AlbumSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let url = format!(
+        "{MOBILE}/search/album?format=json&keyword={}&page={page}&pagesize={limit}",
+        urlencoding::encode(keyword)
+    );
+    let body = get_json(&url, &[("User-Agent", MOBILE_UA)]).await.context("kg album search")?;
+    let total = body["data"].u("total");
+    let list: Vec<AlbumItem> = body["data"]["info"].as_array().map(|a| a.iter().map(mobile_album).collect()).unwrap_or_default();
+    Ok(AlbumSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Singer profile, songs and albums.
+pub async fn artist_detail(id: &str, name: &str, page: u32, limit: u32) -> Result<ArtistDetail> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 30 } else { limit.min(100) };
+    let mut sid = id.to_string();
+    if sid.is_empty() {
+        let found = artist_search(name, 1, 10).await?;
+        sid = found.list.iter().find(|a| a.name == name).or_else(|| found.list.first()).map(|a| a.id.clone()).unwrap_or_default();
+    }
+    if sid.is_empty() {
+        bail!("kg artist detail: no singer id for {name}");
+    }
+    let info = get_json(&format!("{MOBILE}/singer/info?format=json&singerid={sid}"), &[("User-Agent", MOBILE_UA)]).await.ok();
+    let d = info.as_ref().map(|b| &b["data"]);
+    let artist = ArtistItem {
+        id: sid.clone(),
+        name: d.map(|x| decode_name(&x.s("singername"))).filter(|s| !s.is_empty()).unwrap_or_else(|| name.to_string()),
+        pic: d.and_then(|x| cover(&x.s("imgurl"))),
+        source: SOURCE.into(),
+        alias: d.map(|x| x.s("alias")).filter(|s| !s.is_empty()),
+        desc: d
+            .map(|x| x.s("profile"))
+            .filter(|s| !s.is_empty())
+            .or_else(|| d.map(|x| x.s("intro")).filter(|s| !s.is_empty())),
+        song_count: d.map(|x| x.u("songcount")).filter(|&n| n > 0),
+        album_count: d.map(|x| x.u("albumcount")).filter(|&n| n > 0),
+    };
+    let song_url = format!("{MOBILE}/singer/song?format=json&singerid={sid}&page={page}&pagesize={limit}&sorttype=1");
+    let body = get_json(&song_url, &[("User-Agent", MOBILE_UA)]).await.context("kg singer songs")?;
+    let total = body["data"].u("total");
+    let songs: Vec<MusicInfo> = body["data"]["info"]
+        .as_array()
+        .map(|a| a.iter().map(|v| mobile_song(v, &artist.name, artist.pic.clone())).collect())
+        .unwrap_or_default();
+    let album_url = format!("{MOBILE}/singer/album?format=json&singerid={sid}&page=1&pagesize=12");
+    let albums: Vec<AlbumItem> = get_json(&album_url, &[("User-Agent", MOBILE_UA)])
+        .await
+        .ok()
+        .and_then(|b| b["data"]["info"].as_array().cloned())
+        .map(|a| a.iter().map(mobile_album).collect())
+        .unwrap_or_default();
+    Ok(ArtistDetail { artist, songs, albums, total, page, limit })
+}
+
+/// Album detail with its songs.
+pub async fn album_detail(id: &str, name: &str, singer: &str) -> Result<AlbumDetail> {
+    let mut aid = id.to_string();
+    if aid.is_empty() {
+        let found = album_search(name, 1, 10).await?;
+        aid = found
+            .list
+            .iter()
+            .find(|a| a.name == name && (singer.is_empty() || a.singer.contains(singer)))
+            .or_else(|| found.list.first())
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
+    }
+    if aid.is_empty() {
+        bail!("kg album detail: no album id for {name}");
+    }
+    let url = format!("{MOBILE}/album/song?format=json&albumid={aid}&page=1&pagesize=100");
+    let body = get_json(&url, &[("User-Agent", MOBILE_UA)]).await.context("kg album songs")?;
+    let total = body["data"].u("total");
+    let pic = album_search(name, 1, 5)
+        .await
+        .ok()
+        .and_then(|r| r.list.into_iter().find(|a| a.id == aid).and_then(|a| a.pic));
+    let songs: Vec<MusicInfo> = body["data"]["info"]
+        .as_array()
+        .map(|a| a.iter().map(|v| mobile_song(v, singer, pic.clone())).collect())
+        .unwrap_or_default();
+    let album = AlbumItem {
+        id: aid,
+        name: name.into(),
+        singer: singer.into(),
+        pic: pic.or_else(|| songs.first().and_then(|s| s.meta.pic_url.clone())),
+        source: SOURCE.into(),
+        song_count: Some(total.min(u32::MAX as u64) as u32),
+        ..Default::default()
+    };
+    Ok(AlbumDetail { album, songs })
+}
+
 /// Lyrics for a song from this platform.
 pub async fn lyric(info: &MusicInfo) -> Result<LyricInfo> {
     lyric::get_lyric(info).await

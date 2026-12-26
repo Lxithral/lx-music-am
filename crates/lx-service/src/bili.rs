@@ -3,7 +3,7 @@
 
 use crate::Store;
 use bili_dl::{Bili, SaveOptions, VideoId};
-use lx_core::{bail, Result};
+use lx_core::{anyhow, bail, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -108,6 +108,25 @@ impl BiliDl {
 
     pub async fn video(&self, bvid: &str) -> Result<Value> {
         Ok(serde_json::to_value(self.client()?.video(&VideoId::Bv(bvid.into())).await?)?)
+    }
+
+    /// The best audio stream URL for one part, for online playback.
+    pub async fn audio_url(&self, bvid: &str, page: u32) -> Result<Value> {
+        let c = self.client()?;
+        let video = c.video(&VideoId::Bv(bvid.into())).await?;
+        let page = video.page(Some(page.max(1))).or_else(|| video.page(None)).cloned();
+        let Some(page) = page else { bail!("没有这一分P") };
+        let streams = c.audio(&video.bvid, page.cid).await?;
+        let stream = bili_dl::best_audio(&streams, false).ok_or_else(|| anyhow!("没有可播放的音轨"))?;
+        Ok(json!({
+            "url": stream.urls.first().cloned().unwrap_or_default(),
+            "label": stream.label(),
+            "title": video.title,
+            "owner": video.owner,
+            "pic": video.pic,
+            "page": page.page,
+            "duration": page.duration,
+        }))
     }
 
     /// Queues parts of a video (`pages` empty = the first part) into `dir`.

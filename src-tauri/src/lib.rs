@@ -268,6 +268,40 @@ fn open_url(url: String) -> Result<(), String> {
     cmd.arg(url).spawn().map(drop).map_err(|e| format!("无法打开浏览器：{e}"))
 }
 
+/// Toggles Windows autostart via the current user's Run key.
+#[tauri::command]
+#[cfg(target_os = "windows")]
+fn set_autostart(enable: bool) -> Result<bool, String> {
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ};
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    let path = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    let name = wide("LX Music AM");
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        if RegCreateKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, std::ptr::null(), 0, KEY_READ | KEY_WRITE, std::ptr::null(), &mut key, std::ptr::null_mut()) != 0 {
+            return Err("打不开注册表".into());
+        }
+        if !enable {
+            let ok = RegDeleteValueW(key, name.as_ptr()) == 0;
+            RegCloseKey(key);
+            return Ok(ok);
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let value = wide(&format!("\"{}\"", exe.to_string_lossy()));
+        let ok = RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, value.as_ptr() as *const u8, (value.len() * 2) as u32) == 0;
+        RegCloseKey(key);
+        Ok(ok)
+    }
+}
+
+#[tauri::command]
+#[cfg(not(target_os = "windows"))]
+fn set_autostart(_enable: bool) -> Result<bool, String> {
+    Ok(false)
+}
+
 fn query_param(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
@@ -424,7 +458,7 @@ pub fn run() {
                 hide_main(app);
             }
         })
-        .invoke_handler(tauri::generate_handler![call, open_url])
+        .invoke_handler(tauri::generate_handler![call, open_url, set_autostart])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {

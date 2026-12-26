@@ -24,6 +24,8 @@ pub struct Options {
     pub save_lyric: bool,
     pub embed_pic: bool,
     pub embed_lyric: bool,
+    /// Sub-folder inside the download directory (e.g. a playlist name).
+    pub folder: String,
 }
 
 impl Default for Options {
@@ -38,6 +40,7 @@ impl Default for Options {
             save_lyric: true,
             embed_pic: true,
             embed_lyric: true,
+            folder: String::new(),
         }
     }
 }
@@ -51,6 +54,15 @@ impl Options {
             self.file_name = "name-singer".into();
         }
         self.parallel = self.parallel.clamp(1, 6);
+        if self.folder.trim().is_empty() {
+            self.folder = String::new();
+        } else {
+            self.folder = self
+                .folder
+                .chars()
+                .map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c })
+                .collect();
+        }
         self
     }
 }
@@ -276,6 +288,7 @@ async fn fetch_audio(svc: &Arc<Service>, info: &MusicInfo, opts: &Options, dir: 
 async fn exec(svc: &Arc<Service>, job: &Job, opts: &Options) -> Result<&'static str> {
     let info = &job.info;
     let dir = if opts.dir.trim().is_empty() { default_dir() } else { PathBuf::from(opts.dir.trim()) };
+    let dir = if opts.folder.trim().is_empty() { dir } else { dir.join(&opts.folder) };
     tokio::fs::create_dir_all(&dir).await?;
 
     if opts.skip_existing {

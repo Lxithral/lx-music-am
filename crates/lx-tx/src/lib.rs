@@ -156,8 +156,7 @@ fn search_id() -> String {
     format!("{guid}{:05}", rng.gen_range(0..100_000u32))
 }
 
-/// Song search. `page` starts at 1.
-pub async fn search(keyword: &str, page: u32, limit: u32) -> Result<SearchResult> {
+async fn search_data(keyword: &str, page: u32, limit: u32) -> Result<Value> {
     let page = page.max(1);
     let limit = if limit == 0 { 50 } else { limit };
     let mut last_err = anyhow!("tx search failed");
@@ -190,17 +189,24 @@ pub async fn search(keyword: &str, page: u32, limit: u32) -> Result<SearchResult
             last_err = anyhow!("tx search: code {} / {}", body["code"], req["code"]);
             continue;
         }
-        let d = &req["data"];
-        let total = d["meta"].u("sum");
-        return Ok(SearchResult {
-            list: to_music_list(&d["body"]["song"]["list"]),
-            all_page: total.div_ceil(limit as u64) as u32,
-            total,
-            limit,
-            source: SOURCE.into(),
-        });
+        return Ok(req["data"].clone());
     }
     Err(last_err)
+}
+
+/// Song search. `page` starts at 1.
+pub async fn search(keyword: &str, page: u32, limit: u32) -> Result<SearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 50 } else { limit };
+    let d = search_data(keyword, page, limit).await?;
+    let total = d["meta"].u("sum");
+    Ok(SearchResult {
+        list: to_music_list(&d["body"]["song"]["list"]),
+        all_page: total.div_ceil(limit as u64) as u32,
+        total,
+        limit,
+        source: SOURCE.into(),
+    })
 }
 
 /// Search box suggestions.
@@ -241,6 +247,173 @@ pub async fn hot_search() -> Result<Vec<String>> {
         .as_array()
         .map(|a| a.iter().map(|i| i.s("query")).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default())
+}
+
+// ---------------------------------------------------------------- artist / album
+
+async fn smartbox(keyword: &str) -> Result<Value> {
+    let url = format!(
+        "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?is_xml=0&format=json&key={}&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq&needNewCode=0",
+        urlencoding::encode(keyword)
+    );
+    let body = get_json(&url, &[("Referer", "https://y.qq.com/portal/player.html")]).await?;
+    if !code_ok(&body) {
+        bail!("tx smartbox failed: code {}", body["code"]);
+    }
+    Ok(body["data"].clone())
+}
+
+fn tx_artist_item(v: &Value) -> ArtistItem {
+    let id = [v.s("mid"), v.s("singerMid"), v.s("id")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+    let name = [v.s("name"), v.s("title")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+    let mut pic = [v.s("pic"), v.s("picUrl"), v.s("singerPic")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+    if pic.is_empty() && !id.is_empty() {
+        pic = singer_pic(&id);
+    }
+    let brief = v.s("briefDesc");
+    let desc = if brief.is_empty() { v.s("desc") } else { brief };
+    ArtistItem {
+        id,
+        name,
+        pic: Some(pic).filter(|s| !s.is_empty()),
+        source: SOURCE.into(),
+        alias: Some(v.s("otherName")).filter(|s| !s.is_empty()),
+        desc: Some(desc).filter(|s| !s.is_empty()),
+        ..Default::default()
+    }
+}
+
+fn tx_album_item(v: &Value) -> AlbumItem {
+    let id = [v.s("mid"), v.s("albumMid"), v.s("id")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+    let name = [v.s("name"), v.s("title")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+    let singer = [v.s("singer"), v.s("singerName"), v.s("singername")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+    let mut pic = [v.s("pic"), v.s("picUrl")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+    if pic.is_empty() && !id.is_empty() {
+        pic = album_pic(&id);
+    }
+    let publish = [v.s("publish_date"), v.s("publishDate"), v.s("time_public")].into_iter().find(|s| !s.is_empty());
+    AlbumItem {
+        id,
+        name,
+        singer,
+        pic: Some(pic).filter(|s| !s.is_empty()),
+        source: SOURCE.into(),
+        publish_time: publish,
+        song_count: Some(v.u("song_count").max(v.u("songCount")) as u32).filter(|&n| n > 0),
+    }
+}
+
+fn artist_matches(field: &str, name: &str) -> bool {
+    let n = name.trim();
+    if n.is_empty() {
+        return true;
+    }
+    field.split(['&', '/', '、', ',', '，']).any(|p| {
+        let p = p.trim();
+        !p.is_empty() && (p == n || p.contains(n) || n.contains(p))
+    })
+}
+
+/// Artist search; signed search first, smartbox fallback.
+pub async fn artist_search(keyword: &str, page: u32, limit: u32) -> Result<ArtistSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let mut list: Vec<ArtistItem> = Vec::new();
+    let mut total = 0u64;
+    if let Ok(d) = search_data(keyword, page, limit).await {
+        let arr = d["body"]["singer"]["list"].as_array().cloned().unwrap_or_default();
+        list = arr.iter().map(tx_artist_item).filter(|a| !a.id.is_empty()).collect();
+        total = d["meta"].u("singer").max(list.len() as u64);
+    }
+    if list.is_empty() {
+        let d = smartbox(keyword).await?;
+        let arr = d["singer"]["itemlist"].as_array().cloned().unwrap_or_default();
+        list = arr.iter().map(tx_artist_item).filter(|a| !a.id.is_empty()).collect();
+        total = d["singer"].u("count").max(list.len() as u64);
+    }
+    Ok(ArtistSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Album search; signed search first, smartbox fallback.
+pub async fn album_search(keyword: &str, page: u32, limit: u32) -> Result<AlbumSearchResult> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 20 } else { limit.min(50) };
+    let mut list: Vec<AlbumItem> = Vec::new();
+    let mut total = 0u64;
+    if let Ok(d) = search_data(keyword, page, limit).await {
+        let arr = d["body"]["album"]["list"].as_array().cloned().unwrap_or_default();
+        list = arr.iter().map(tx_album_item).filter(|a| !a.id.is_empty()).collect();
+        total = d["meta"].u("album").max(list.len() as u64);
+    }
+    if list.is_empty() {
+        let d = smartbox(keyword).await?;
+        let arr = d["album"]["itemlist"].as_array().cloned().unwrap_or_default();
+        list = arr.iter().map(tx_album_item).filter(|a| !a.id.is_empty()).collect();
+        total = d["album"].u("count").max(list.len() as u64);
+    }
+    Ok(AlbumSearchResult { list, total, limit, page, source: SOURCE.into() })
+}
+
+/// Artist profile, songs and albums.
+pub async fn artist_detail(id: &str, name: &str, page: u32, limit: u32) -> Result<ArtistDetail> {
+    let page = page.max(1);
+    let limit = if limit == 0 { 30 } else { limit.min(100) };
+    let found = artist_search(name, 1, 10).await?;
+    let artist = found
+        .list
+        .iter()
+        .find(|a| (!id.is_empty() && a.id == id) || a.name == name)
+        .or_else(|| found.list.first())
+        .cloned()
+        .unwrap_or_else(|| ArtistItem {
+            id: id.into(),
+            name: name.into(),
+            pic: (!id.is_empty()).then(|| singer_pic(id)),
+            source: SOURCE.into(),
+            ..Default::default()
+        });
+    let artist_name = if artist.name.is_empty() { name.to_string() } else { artist.name.clone() };
+    let res = search(&artist_name, page, limit).await?;
+    let total = res.total.max(res.list.len() as u64);
+    let songs: Vec<MusicInfo> = res.list.into_iter().filter(|s| artist_matches(&s.singer, &artist_name)).collect();
+    let albums: Vec<AlbumItem> = album_search(&artist_name, 1, 12)
+        .await
+        .map(|r| r.list.into_iter().filter(|a| artist_matches(&a.singer, &artist_name)).collect())
+        .unwrap_or_default();
+    Ok(ArtistDetail { artist, songs, albums, total, page, limit })
+}
+
+/// Album detail with its songs.
+pub async fn album_detail(id: &str, name: &str, singer: &str) -> Result<AlbumDetail> {
+    let kw = format!("{name} {singer}").trim().to_string();
+    let mut songs: Vec<MusicInfo> = search(&kw, 1, 50)
+        .await
+        .map(|r| r.list.into_iter().filter(|s| s.meta.album_name.contains(name)).collect())
+        .unwrap_or_default();
+    if songs.is_empty() {
+        songs = search(name, 1, 50)
+            .await
+            .map(|r| r.list.into_iter().filter(|s| s.meta.album_name.contains(name)).collect())
+            .unwrap_or_default();
+    }
+    let album = album_search(name, 1, 10)
+        .await
+        .ok()
+        .and_then(|r| {
+            r.list
+                .into_iter()
+                .find(|a| (!id.is_empty() && a.id == id) || (a.name == name && (singer.is_empty() || a.singer.contains(singer))))
+        })
+        .unwrap_or_else(|| AlbumItem {
+            id: id.into(),
+            name: name.into(),
+            singer: singer.into(),
+            pic: (!id.is_empty()).then(|| album_pic(id)).or_else(|| songs.first().and_then(|s| s.meta.pic_url.clone())),
+            source: SOURCE.into(),
+            song_count: Some(songs.len() as u32),
+            ..Default::default()
+        });
+    Ok(AlbumDetail { album, songs })
 }
 
 // ---------------------------------------------------------------- discovery

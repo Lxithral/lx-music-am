@@ -156,6 +156,42 @@ impl Service {
                 let s = src()?;
                 to_json(on_source!(s.as_str(), hot_search())?)
             }
+            "artistSearch" => {
+                let s = src()?;
+                let kw: String = arg(&args, "keyword")?;
+                let page = arg_or(&args, "page", 1u32).max(1);
+                let limit = arg_or(&args, "limit", 20u32).clamp(1, 50);
+                to_json(on_source!(s.as_str(), artist_search(&kw, page, limit))?)
+            }
+            "albumSearch" => {
+                let s = src()?;
+                let kw: String = arg(&args, "keyword")?;
+                let page = arg_or(&args, "page", 1u32).max(1);
+                let limit = arg_or(&args, "limit", 20u32).clamp(1, 50);
+                to_json(on_source!(s.as_str(), album_search(&kw, page, limit))?)
+            }
+            "artistDetail" => {
+                let s = src()?;
+                let id: String = arg_or(&args, "id", String::new());
+                let name: String = arg_or(&args, "name", String::new());
+                let page = arg_or(&args, "page", 1u32).max(1);
+                let limit = arg_or(&args, "limit", 30u32).clamp(1, 100);
+                to_json(on_source!(s.as_str(), artist_detail(&id, &name, page, limit))?)
+            }
+            "albumDetail" => {
+                let s = src()?;
+                let id: String = arg_or(&args, "id", String::new());
+                let name: String = arg_or(&args, "name", String::new());
+                let singer: String = arg_or(&args, "singer", String::new());
+                to_json(match s.as_str() {
+                    "kw" => lx_kw::album_songs(&id, &name, &singer).await,
+                    "kg" => lx_kg::album_detail(&id, &name, &singer).await,
+                    "tx" => lx_tx::album_detail(&id, &name, &singer).await,
+                    "wy" => lx_wy::album_detail(&id, &name, &singer).await,
+                    "mg" => lx_mg::album_detail(&id, &name, &singer).await,
+                    other => bail!("unknown source: {other}"),
+                }?)
+            }
             "lyric" => {
                 let info: MusicInfo = arg(&args, "info")?;
                 to_json(self.lyric_for(&info).await?)
@@ -346,6 +382,11 @@ impl Service {
                 let bvid: String = arg(&args, "bvid")?;
                 self.bili.video(&bvid).await
             }
+            "biliAudioUrl" => {
+                let bvid: String = arg(&args, "bvid")?;
+                let page = arg_or(&args, "page", 1u32);
+                self.bili.audio_url(&bvid, page).await
+            }
             "biliDownload" => {
                 let bvid: String = arg(&args, "bvid")?;
                 let pages: Vec<u32> = arg_or(&args, "pages", Vec::new());
@@ -409,6 +450,7 @@ impl Service {
                 } else {
                     std::path::PathBuf::from(opts.dir.trim())
                 };
+                let dir = if opts.folder.trim().is_empty() { dir } else { dir.join(&opts.folder) };
                 std::fs::create_dir_all(&dir).map_err(|e| anyhow!("建不了下载文件夹 {}：{e}", dir.display()))?;
                 // Downloads play from the local library, which only serves its own folders.
                 self.local.add_dir(&self.store, &dir.to_string_lossy())?;

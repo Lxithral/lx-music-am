@@ -1033,7 +1033,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 11px;
   font-size: 12.5px;
   text-align: left;
   color: var(--text);
@@ -1065,7 +1065,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 11px;
   font-size: 12.5px;
   color: var(--text);
   text-align: left;

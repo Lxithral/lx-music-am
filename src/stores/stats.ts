@@ -1,7 +1,6 @@
 import { reactive, watch } from 'vue'
 import { api } from '../lib/api'
 import type { MusicInfo } from '../lib/types'
-import { library } from './library'
 import { current } from './player'
 
 interface Entry {

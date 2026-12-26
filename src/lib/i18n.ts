@@ -544,12 +544,6 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
 
 const ATTRS = ['placeholder', 'title', 'aria-label']
 
-function dictionaryFor(lang: typeof settings.language): ((key: string) => string | null) {
-  if (lang === 'zh-TW') return k => toTraditional(k)
-  if (lang === 'en') return k => translateKey(k)
-  return () => null
-}
-
 export function translateKey(key: string): string | null {
   const hit = EN[key]
   if (hit) return hit

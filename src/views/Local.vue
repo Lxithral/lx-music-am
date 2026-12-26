@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { addLocalDir, local, removeLocalDir, scanLocal } from '../stores/local'
 import { playList, shufflePlay } from '../stores/player'
-import { ui } from '../stores/ui'
 import SongTable from '../components/SongTable.vue'
 import Icon from '../components/Icon.vue'
 
 const filter = ref('')
 const mode = ref<'songs' | 'artists' | 'albums'>('songs')
-const router = useRouter()
+const selectedGroup = ref('')
 const songs = computed(() => {
   const q = filter.value.trim().toLowerCase()
   if (!q) return local.songs
@@ -36,14 +34,11 @@ const albumGroups = computed(() => {
   return [...map.entries()].map(([name, list]) => ({ key: `album:${name}`, name, list, sub: `${list.length} 首 · ${list[0]?.singer ?? ''}` })).sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
 })
 const groups = computed(() => (mode.value === 'artists' ? artistGroups.value : albumGroups.value))
+const groupSongs = computed(() => groups.value.find(g => g.name === selectedGroup.value)?.list ?? [])
 
 function openGroup(group: { name: string; list: typeof local.songs }) {
-  void ui.confirm
-  if (mode.value === 'artists') {
-    void router.push({ path: `/artist/local/`, query: { name: group.name } })
-    return
-  }
-  void router.push({ path: '/library/local', query: { album: group.name } })
+  selectedGroup.value = group.name
+  filter.value = ''
 }
 const short = (dir: string) => dir.replace(/^\/Users\/[^/]+/, '~')
 
@@ -77,7 +72,11 @@ onMounted(() => {
       <span class="count">{{ local.songs.length }} 首</span>
     </div>
 
-    <SongTable v-if="mode === 'songs' && songs.length" :songs="songs" />
+    <template v-if="mode !== 'songs' && selectedGroup">
+      <button class="pill-btn small ghost" @click="selectedGroup = ''">返回{{ mode === 'artists' ? '歌手' : '专辑' }}列表</button>
+      <SongTable :songs="groupSongs" />
+    </template>
+    <SongTable v-else-if="mode === 'songs' && songs.length" :songs="songs" />
     <div v-else-if="mode !== 'songs' && groups.length" class="groups">
       <button v-for="g in groups" :key="g.key" class="group-card" @click="openGroup(g)">
         <div class="g-name ellipsis">{{ g.name }}</div>

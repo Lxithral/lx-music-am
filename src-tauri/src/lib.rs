@@ -10,6 +10,7 @@ use tauri::{Emitter, Manager};
 
 struct AppFlags {
     quitting: AtomicBool,
+    close_hides: AtomicBool,
 }
 
 /// Where the main window was last left, in physical pixels (the unit both the
@@ -386,7 +387,13 @@ pub fn run() {
                 eprintln!("audio loopback: {e:#}");
             }
             app.manage(svc.clone());
-            app.manage(AppFlags { quitting: AtomicBool::new(false) });
+            let close_hides = svc
+                .store
+                .get("settings")
+                .ok()
+                .and_then(|v| Some(v.get("closeAction").and_then(Value::as_str).map(|s| s != "quit").unwrap_or(true)))
+                .unwrap_or(true);
+            app.manage(AppFlags { quitting: AtomicBool::new(false), close_hides: AtomicBool::new(close_hides) });
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "windows")]
                 set_window_identity(&window, "app.lxmusicam.desktop");
@@ -454,8 +461,10 @@ pub fn run() {
                 }
                 let app = window.app_handle();
                 let _ = app.emit("tray", "pause");
-                api.prevent_close();
-                hide_main(app);
+                if window.state::<AppFlags>().close_hides.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    hide_main(app);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![call, open_url, set_autostart])

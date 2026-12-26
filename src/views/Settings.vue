@@ -5,6 +5,7 @@ import type { LyricInfo, Quality, Source } from '../lib/types'
 import { QUALITY_NAMES, SOURCES, SOURCE_NAMES } from '../lib/types'
 import { applyTheme, DEFAULT_ACCENT, settings } from '../stores/settings'
 import { library } from '../stores/library'
+import { buildLyric } from '../lib/lyric'
 import { current, player as playerStore, setSleepTimer, sleep } from '../stores/player'
 import { refreshUserApi, userApiLabel, userApiState } from '../stores/userapi'
 import { confirmDialog, openChoiceMenu, openMenu, toast } from '../stores/ui'
@@ -307,9 +308,15 @@ async function searchLyric() {
   const song = current.value
   if (!song || song.source === 'local') return toast('请先播放在线歌曲', 'error')
   try {
-    const r = await api.search(song.source, song.name, 1, 10)
-    lyricSearchResults.value = [playerStore.lyricRaw ?? { lyric: '', tlyric: null, rlyric: null, lxlyric: null }]
-    toast(`已找到 ${r.list.length} 个候选`)
+    const results = await Promise.allSettled(
+      [song.source, ...SOURCES.filter(s => s !== song.source)].map(source => api.lyric({ ...song, source })),
+    )
+    const found = results
+      .filter((r): r is PromiseFulfilledResult<LyricInfo> => r.status === 'fulfilled')
+      .map(r => r.value)
+      .filter(l => l.lyric.trim())
+    lyricSearchResults.value = found.length ? found : [playerStore.lyricRaw ?? { lyric: '', tlyric: null, rlyric: null, lxlyric: null }]
+    toast(found.length ? `已找到 ${found.length} 份歌词` : '没有找到可用歌词，仍显示当前歌词')
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), 'error')
   }
@@ -318,6 +325,11 @@ async function applyLyric() {
   const first = lyricSearchResults.value[0]
   if (!first) return
   playerStore.lyricRaw = first
+  const song = current.value
+  if (song) {
+    const { lines, hasWords, credits } = buildLyric(first)
+    playerStore.lyric = { lines, hasWords, credits, loading: false, error: lines.length ? '' : '暂无歌词' }
+  }
   toast('已应用歌词')
 }
 async function setAutoStart(on: boolean) {
